@@ -32,6 +32,12 @@ class ZpteLsp_LanguageData
     private $logicLeft;
     /** @var string 逻辑右定界符 */
     private $logicRight;
+    /** @var string 输出左定界符 */
+    private $varLeft;
+    /** @var string 输出右定界符 */
+    private $varRight;
+    /** @var array 数据文件给出的默认定界符（校验失败时回退） */
+    private $defaultDelimiters;
 
     /**
      * 构造：加载数据文件
@@ -80,9 +86,76 @@ class ZpteLsp_LanguageData
             'case', 'default', 'break-case', 'break-default',
         );
 
-        // 定界符（数据缺省时回退默认组合）
-        $this->logicLeft = isset($data['delimiters']['logic'][0]) ? $data['delimiters']['logic'][0] : '<!--{';
-        $this->logicRight = isset($data['delimiters']['logic'][1]) ? $data['delimiters']['logic'][1] : '}-->';
+        // 定界符（数据缺省时回退默认组合；initialize 可经 applyDelimiters 覆盖）
+        $this->defaultDelimiters = array(
+            'logicLeft' => isset($data['delimiters']['logic'][0]) ? $data['delimiters']['logic'][0] : '<!--{',
+            'logicRight' => isset($data['delimiters']['logic'][1]) ? $data['delimiters']['logic'][1] : '}-->',
+            'varLeft' => isset($data['delimiters']['output'][0]) ? $data['delimiters']['output'][0] : '{',
+            'varRight' => isset($data['delimiters']['output'][1]) ? $data['delimiters']['output'][1] : '}',
+        );
+        $this->logicLeft = $this->defaultDelimiters['logicLeft'];
+        $this->logicRight = $this->defaultDelimiters['logicRight'];
+        $this->varLeft = $this->defaultDelimiters['varLeft'];
+        $this->varRight = $this->defaultDelimiters['varRight'];
+    }
+
+    /**
+     * 应用 initialize 传入的定界符配置（全部可选，缺省键保持默认）
+     *
+     * 编译期校验：空串 / 含 NUL 或换行的值拒绝并回退引擎默认值
+     * （对齐引擎 ZANDY_TEMPLATE_DELIMITER_* 常量守卫与 zpte-vscode
+     * scanner.getDelimiters 的容错语义）。
+     *
+     * @param array $delims {logicLeft,logicRight,varLeft,varRight} 任意子集
+     * @return void
+     */
+    public function applyDelimiters($delims)
+    {
+        if (!is_array($delims)) {
+            return;
+        }
+        foreach (array('logicLeft', 'logicRight', 'varLeft', 'varRight') as $key) {
+            if (!array_key_exists($key, $delims) || !is_string($delims[$key])) {
+                continue;
+            }
+            $value = $delims[$key];
+            // 非法值：拒绝并回退默认（一次到位，不做部分修正）
+            $this->{$key} = $this->isValidDelimiter($value) ? $value : $this->defaultDelimiters[$key];
+        }
+    }
+
+    /**
+     * 定界符合法性：非空且不含 NUL / 换行（不可用作文本标记的字符）
+     * @param string $value
+     * @return bool
+     */
+    private function isValidDelimiter($value)
+    {
+        return $value !== ''
+            && strpos($value, "\0") === false
+            && strpos($value, "\n") === false
+            && strpos($value, "\r") === false;
+    }
+
+    /** @return bool 当前定界符是否为默认组合 */
+    public function isDefaultDelimiters()
+    {
+        return $this->logicLeft === $this->defaultDelimiters['logicLeft']
+            && $this->logicRight === $this->defaultDelimiters['logicRight']
+            && $this->varLeft === $this->defaultDelimiters['varLeft']
+            && $this->varRight === $this->defaultDelimiters['varRight'];
+    }
+
+    /** @return string 输出左定界符 */
+    public function getVarLeft()
+    {
+        return $this->varLeft;
+    }
+
+    /** @return string 输出右定界符 */
+    public function getVarRight()
+    {
+        return $this->varRight;
     }
 
     /**
@@ -323,11 +396,11 @@ class ZpteLsp_LanguageData
         $scanFrom = max(0, $offset - 4000);
         $before = substr($text, $scanFrom, $offset - $scanFrom);
 
-        $logicOpen = strrpos($before, '<!--{');
-        $logicClose = strrpos($before, '}-->');
+        $logicOpen = strrpos($before, $this->logicLeft);
+        $logicClose = strrpos($before, $this->logicRight);
 
         if ($logicOpen !== false && ($logicClose === false || $logicClose < $logicOpen)) {
-            $bodyStart = $scanFrom + $logicOpen + 5; // strlen('<!--{')
+            $bodyStart = $scanFrom + $logicOpen + strlen($this->logicLeft);
             // 空白控制修饰符：<!--{-if $a}-->
             if (isset($text[$bodyStart]) && $text[$bodyStart] === '-') {
                 $bodyStart += 1;
@@ -343,8 +416,8 @@ class ZpteLsp_LanguageData
         $cursorOffset = $offset;
         $lineStartOffset = $doc->getLineStartOffset($position['line']);
         $prefix = substr($text, $lineStartOffset, $cursorOffset - $lineStartOffset);
-        $outputOpen = strrpos($prefix, '{');
-        $outputClose = strrpos($prefix, '}');
+        $outputOpen = strrpos($prefix, $this->varLeft);
+        $outputClose = strrpos($prefix, $this->varRight);
         if ($outputOpen !== false && ($outputClose === false || $outputClose < $outputOpen)) {
             $bodyStart = $lineStartOffset + $outputOpen + 1;
             $body = substr($text, $bodyStart, $cursorOffset - $bodyStart);

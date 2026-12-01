@@ -1,0 +1,365 @@
+<?php
+/**
+ * textDocument/semanticTokens/full（定界符感知语义着色）
+ *
+ * 图例与 zpte-vscode 扩展 providers/semantic-tokens.js 的 TOKEN_TYPES 严格
+ * 一致（string 为标准类型，comment-literal 为自定义类型），tokenModifiers
+ * 为空数组（无修饰符）。
+ *
+ * 产出语义（LSP 标准行为：与 client 侧 TextMate 着色叠加，未被覆盖的区域
+ * 保留 TextMate 配色）：
+ *   1. 模板注释整体 → comment-literal；
+ *   2. 逻辑标签指令名（含闭合 /if）→ directive / directiveClose；参数区内的
+ *      引号字符串 → string；
+ *   3. 输出体按引号感知的顶层 | 分段：值段（除字符串）→ output；过滤器段
+ *      段首名称 → filter；段内字符串 → string；
+ *   4. literal 保护区内容不产 token（透传，literal 开/闭标签本身正常着色）。
+ *
+ * 编码约束：LSP delta 编码要求 token 严格按文档顺序且区间互不重叠——先把
+ * 全部候选区间收集（绝对字节偏移），排序后按行拆分（多行 token 拆成每行
+ * 一条，UTF-16 列），再按（行, 列）排序编码；同线重叠的条目丢弃（delta
+ * 必须非负）。
+ */
+
+class ZpteLsp_SemanticTokensProvider
+{
+    /** @var array token 类型图例（与 zpte-vscode TOKEN_TYPES 严格一致） */
+    private static $tokenTypes = array(
+        'directive',
+        'directiveClose',
+        'output',
+        'filter',
+        'string',
+        'comment-literal',
+    );
+
+    /** @var array 引号字符串正则（含转义，覆盖单双引号；字节偏移捕获） */
+    private static $stringPattern = '#"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\'#';
+
+    /** @var ZpteLsp_LanguageData */
+    private $data;
+    /** @var ZpteLsp_StructureScanner */
+    private $scanner;
+
+    /**
+     * @param ZpteLsp_LanguageData $data 语言数据
+     * @param ZpteLsp_StructureScanner $scanner 结构扫描器
+     */
+    public function __construct($data, $scanner)
+    {
+        $this->data = $data;
+        $this->scanner = $scanner;
+    }
+
+    /** @return array LSP SemanticTokensLegend */
+    public function legend()
+    {
+        return array(
+            'tokenTypes' => self::$tokenTypes,
+            'tokenModifiers' => array(),
+        );
+    }
+
+    /**
+     * 全文档语义 token（full 请求）
+     *
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @return array {data:int[]} LSP SemanticTokens（delta 编码）
+     */
+    public function tokensFor($doc)
+    {
+        $text = $doc->getText();
+        $scan = $this->scanner->scanDocument($text);
+        $textLength = strlen($text);
+        // literal 保护区（内容区间）：区间内不产 token
+        $regions = $this->scanner->collectLiteralRegions($scan['tags'], $textLength);
+        $logicRightLen = strlen($this->data->getLogicRight());
+
+        /** @var array 候选区间列表 {start,end,type}（绝对字节偏移） */
+        $spans = array();
+
+        // 1) 模板注释：整体着 comment-literal（编译期移除的内容）
+        foreach ($scan['comments'] as $comment) {
+            $spans[] = array('start' => $comment['start'], 'end' => $comment['end'], 'type' => 'comment-literal');
+        }
+
+        // 2) 逻辑标签：指令名着 directive / directiveClose；参数区字符串着 string
+        foreach ($scan['tags'] as $tag) {
+            if (self::insideRegions($tag['start'], $regions)) {
+                continue; // literal 内容（含其中的标签）不产 token
+            }
+            $spans[] = array(
+                'start' => $tag['nameStart'],
+                'end' => $tag['nameEnd'],
+                'type' => $tag['isClose'] ? 'directiveClose' : 'directive',
+            );
+            $this->addStrings($spans, $text, $tag['nameEnd'], $tag['end'] - $logicRightLen);
+        }
+
+        // 3) 输出：literal 保护区内的输出不产 token（内容原样输出）
+        foreach ($scan['outputs'] as $output) {
+            if (self::insideRegions($output['start'], $regions)) {
+                continue;
+            }
+            $this->addOutputBody($spans, $text, $output);
+        }
+
+        // 4) 排序（起点升序、同点长者优先）后按行拆分、delta 编码
+        usort($spans, array($this, 'compareSpans'));
+        $entries = array();
+        foreach ($spans as $span) {
+            $this->pushSpan($entries, $doc, $span['start'], $span['end'], self::typeIndex($span['type']));
+        }
+        return array('data' => $this->encode($entries));
+    }
+
+    /** @return int 类型名 → 图例下标 */
+    private static function typeIndex($type)
+    {
+        $index = array_search($type, self::$tokenTypes, true);
+        return ($index === false) ? 0 : $index;
+    }
+
+    /**
+     * 候选区间排序：起点升序，同起点时长者优先（长区间先占位，短的重叠被丢弃）
+     * @param array $a
+     * @param array $b
+     * @return int
+     */
+    private function compareSpans($a, $b)
+    {
+        if ($a['start'] !== $b['start']) {
+            return $a['start'] < $b['start'] ? -1 : 1;
+        }
+        if ($a['end'] !== $b['end']) {
+            return $a['end'] > $b['end'] ? -1 : 1;
+        }
+        return 0;
+    }
+
+    /**
+     * 条目排序：行升序，同行列升序，同列长者优先
+     * @param array $a {line,startChar,length,typeIndex}
+     * @param array $b
+     * @return int
+     */
+    private function compareEntries($a, $b)
+    {
+        if ($a[0] !== $b[0]) {
+            return $a[0] < $b[0] ? -1 : 1;
+        }
+        if ($a[1] !== $b[1]) {
+            return $a[1] < $b[1] ? -1 : 1;
+        }
+        if ($a[2] !== $b[2]) {
+            return $a[2] > $b[2] ? -1 : 1;
+        }
+        return 0;
+    }
+
+    /**
+     * 把区间按行拆分成 LSP 条目（多行 token 拆成每行一条；UTF-16 列）
+     *
+     * @param array $entries 条目列表（引用追加）
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @param int $startOffset 起始绝对偏移
+     * @param int $endOffset 结束绝对偏移
+     * @param int $typeIndex 图例下标
+     * @return void
+     */
+    private function pushSpan(&$entries, $doc, $startOffset, $endOffset, $typeIndex)
+    {
+        $startPos = $doc->offsetToPosition($startOffset);
+        $endPos = $doc->offsetToPosition($endOffset);
+        for ($line = $startPos['line']; $line <= $endPos['line']; $line++) {
+            $lineLen = ZpteLsp_TextDoc::lineUtf16Length($doc->getLineText($line));
+            $startChar = ($line === $startPos['line']) ? $startPos['character'] : 0;
+            $endChar = ($line === $endPos['line']) ? $endPos['character'] : $lineLen;
+            if ($endChar > $startChar) {
+                $entries[] = array($line, $startChar, $endChar - $startChar, $typeIndex);
+            }
+        }
+    }
+
+    /**
+     * delta 编码（协议要求非负增量；同线重叠条目丢弃）
+     *
+     * @param array $entries 已排序条目
+     * @return int[] 五元组扁平数组 [deltaLine, deltaStart, length, tokenType, tokenModifiers]×N
+     */
+    private function encode($entries)
+    {
+        usort($entries, array($this, 'compareEntries'));
+        $data = array();
+        $prevLine = 0;
+        $prevChar = 0;
+        $prevEnd = 0;
+        $first = true;
+        foreach ($entries as $entry) {
+            list($line, $startChar, $length, $typeIndex) = $entry;
+            if ($first) {
+                $deltaLine = $line;
+                $deltaChar = $startChar;
+                $first = false;
+            } elseif ($line === $prevLine) {
+                $deltaChar = $startChar - $prevChar;
+                if ($deltaChar < 0 || $startChar < $prevEnd) {
+                    continue; // 同线重叠：丢弃（delta 必须非负、区间不得交叠）
+                }
+                $deltaLine = 0;
+            } else {
+                $deltaLine = $line - $prevLine;
+                $deltaChar = $startChar;
+            }
+            $data[] = $deltaLine;
+            $data[] = $deltaChar;
+            $data[] = $length;
+            $data[] = $typeIndex;
+            $data[] = 0; // tokenModifiers：无
+            $prevLine = $line;
+            $prevChar = $startChar;
+            $prevEnd = $startChar + $length;
+        }
+        return $data;
+    }
+
+    /**
+     * 把区间内的引号字符串加入候选
+     *
+     * @param array $spans 候选区间列表（引用追加）
+     * @param string $text 文档全文
+     * @param int $from 区间起始偏移
+     * @param int $to 区间结束偏移
+     * @return void
+     */
+    private function addStrings(&$spans, $text, $from, $to)
+    {
+        if ($to <= $from) {
+            return;
+        }
+        $region = substr($text, $from, $to - $from);
+        if (preg_match_all(self::$stringPattern, $region, $matches, PREG_OFFSET_CAPTURE)) {
+            foreach ($matches[0] as $match) {
+                $spans[] = array(
+                    'start' => $from + $match[1],
+                    'end' => $from + $match[1] + strlen($match[0]),
+                    'type' => 'string',
+                );
+            }
+        }
+    }
+
+    /**
+     * 把「排除字符串字面量」的着色区间加入候选：字符串着 string，其余连续片段着指定类型
+     *
+     * @param array $spans 候选区间列表（引用追加）
+     * @param string $text 文档全文
+     * @param int $from 区间起始偏移
+     * @param int $to 区间结束偏移
+     * @param string $type 着色类型
+     * @return void
+     */
+    private function addExcludingStrings(&$spans, $text, $from, $to, $type)
+    {
+        if ($to <= $from) {
+            return;
+        }
+        $region = substr($text, $from, $to - $from);
+        $regionLen = strlen($region);
+        $holes = array();
+        if (preg_match_all(self::$stringPattern, $region, $matches, PREG_OFFSET_CAPTURE)) {
+            foreach ($matches[0] as $match) {
+                $holes[] = array($match[1], $match[1] + strlen($match[0]));
+            }
+        }
+        $cursor = 0;
+        foreach ($holes as $hole) {
+            if ($hole[0] > $cursor) {
+                $spans[] = array('start' => $from + $cursor, 'end' => $from + $hole[0], 'type' => $type);
+            }
+            $spans[] = array('start' => $from + $hole[0], 'end' => $from + $hole[1], 'type' => 'string');
+            $cursor = $hole[1];
+        }
+        if ($cursor < $regionLen) {
+            $spans[] = array('start' => $from + $cursor, 'end' => $from + $regionLen, 'type' => $type);
+        }
+    }
+
+    /**
+     * 解析输出体（按不在引号内的顶层 | 分段）并加入候选
+     *
+     * 首段为输出表达式（内部字符串单独着 string）；其余各段以过滤器名开头着
+     * filter，过滤器名之后仅字符串着色。| 与 : 参数保持文本色（TextMate 兜底）。
+     *
+     * @param array $spans 候选区间列表（引用追加）
+     * @param string $text 文档全文
+     * @param array $output {start,end,bodyStart,bodyEnd}
+     * @return void
+     */
+    private function addOutputBody(&$spans, $text, $output)
+    {
+        $bodyStart = $output['bodyStart'];
+        $bodyEnd = $output['bodyEnd'];
+        $body = substr($text, $bodyStart, $bodyEnd - $bodyStart);
+        // 顶层分段：跟踪引号状态，记录每个分段在 body 内的起止
+        $bounds = array();
+        $inQuote = null;
+        $segStart = 0;
+        $len = strlen($body);
+        for ($i = 0; $i < $len; $i++) {
+            $char = $body[$i];
+            if ($inQuote !== null) {
+                if ($char === '\\') {
+                    $i += 1; // 跳过转义字符
+                    continue;
+                }
+                if ($char === $inQuote) {
+                    $inQuote = null;
+                }
+                continue;
+            }
+            if ($char === '"' || $char === "'") {
+                $inQuote = $char;
+            } elseif ($char === '|') {
+                $bounds[] = array($segStart, $i);
+                $segStart = $i + 1;
+            }
+        }
+        $bounds[] = array($segStart, $len);
+
+        foreach ($bounds as $segIndex => $bound) {
+            $absFrom = $bodyStart + $bound[0];
+            $absTo = $bodyStart + $bound[1];
+            if ($segIndex === 0) {
+                // 值段：字符串之外的连续片段着 output
+                $this->addExcludingStrings($spans, $text, $absFrom, $absTo, 'output');
+                continue;
+            }
+            // 过滤器段：段首过滤器名着 filter
+            $segText = substr($body, $bound[0], $bound[1] - $bound[0]);
+            if (preg_match('/^\s*([A-Za-z_][A-Za-z0-9_]*)/', $segText, $nameMatch)) {
+                $nameStart = $absFrom + strlen($nameMatch[0]) - strlen($nameMatch[1]);
+                $spans[] = array('start' => $nameStart, 'end' => $absFrom + strlen($nameMatch[0]), 'type' => 'filter');
+                $this->addStrings($spans, $text, $absFrom + strlen($nameMatch[0]), $absTo);
+            } else {
+                $this->addStrings($spans, $text, $absFrom, $absTo);
+            }
+        }
+    }
+
+    /**
+     * 判断偏移是否落在任一区间内
+     * @param int $offset 绝对偏移
+     * @param array $regions 区间列表
+     * @return bool
+     */
+    private static function insideRegions($offset, $regions)
+    {
+        foreach ($regions as $region) {
+            if ($offset >= $region['start'] && $offset < $region['end']) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

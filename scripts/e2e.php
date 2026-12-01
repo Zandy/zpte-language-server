@@ -408,6 +408,37 @@ function diagFor($uri)
     };
 }
 
+/**
+ * 解码 semanticTokens data 数组 → 绝对位置 token 列表（验证 delta 非负）
+ *
+ * @param array $data 五元组扁平数组
+ * @param bool|null $deltaOk 输出：delta 是否全部非负（协议合法性）
+ * @return array {line,char,len,type}[]（type 为图例下标）
+ */
+function decodeSemanticTokens($data, &$deltaOk = null)
+{
+    $deltaOk = true;
+    $tokens = array();
+    $line = 0;
+    $char = 0;
+    for ($i = 0; $i + 4 < count($data); $i += 5) {
+        $deltaLine = $data[$i];
+        $deltaStart = $data[$i + 1];
+        if ($deltaLine < 0 || $deltaStart < 0) {
+            $deltaOk = false;
+            return $tokens;
+        }
+        if ($deltaLine === 0) {
+            $char = $char + $deltaStart;
+        } else {
+            $line = $line + $deltaLine;
+            $char = $deltaStart;
+        }
+        $tokens[] = array('line' => $line, 'char' => $char, 'len' => $data[$i + 2], 'type' => $data[$i + 3]);
+    }
+    return $tokens;
+}
+
 /* ------------------------------ 1. initialize ------------------------------ */
 
 echo "[1] initialize：能力声明\n";
@@ -440,6 +471,16 @@ check('textDocumentSync：openClose + 增量(2)', isset($caps['textDocumentSync'
     && isset($caps['textDocumentSync']['change']) && $caps['textDocumentSync']['change'] === 2);
 check('serverInfo.name = zpte-language-server', isset($initResp['result']['serverInfo']['name'])
     && $initResp['result']['serverInfo']['name'] === 'zpte-language-server');
+check('serverInfo.version = 0.2.0', isset($initResp['result']['serverInfo']['version'])
+    && $initResp['result']['serverInfo']['version'] === '0.2.0');
+check('semanticTokensProvider：图例（与 zpte-vscode TOKEN_TYPES 一致）+ full 声明',
+    isset($caps['semanticTokensProvider']['legend']['tokenTypes'])
+    && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal')
+    && isset($caps['semanticTokensProvider']['legend']['tokenModifiers'])
+    && $caps['semanticTokensProvider']['legend']['tokenModifiers'] === array()
+    && $caps['semanticTokensProvider']['full'] === true
+    && !array_key_exists('range', $caps['semanticTokensProvider']),
+    json_encode(isset($caps['semanticTokensProvider']) ? $caps['semanticTokensProvider'] : null, JSON_UNESCAPED_UNICODE));
 
 /* ------------------------------ 2. 分帧 + 诊断推送 ------------------------------ */
 
@@ -788,9 +829,57 @@ $client->send(array(
 $resp = $client->waitResponse(101);
 check('$/cancelRequest 不回包且服务存活（后续 hover 正常响应）', $resp !== null && array_key_exists('result', $resp));
 
-/* ------------------------------ 10. shutdown → exit ------------------------------ */
+/* ------------------------------ 10. semanticTokens（默认定界符） ------------------------------ */
 
-echo "\n[10] shutdown → exit 优雅退出\n";
+echo "\n[10] textDocument/semanticTokens/full（默认定界符 + literal 透传 + delta 编码）\n";
+$docS = docUri($tmpDir, 'semantics.htm');
+$semTpl = "<!--{if \$flag}-->A<!--{/if}-->\n"
+    . "{\$name|escape}\n"
+    . "<!--{literal}-->raw {\$v} text<!--{/literal}-->\n"
+    . "<!--{* 注释 *}-->\n"
+    . "<!--{trans key=\"apples\"}-->\n";
+$client->send(didOpen($docS, $semTpl));
+$client->drainDiagnostics($docS);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 40, 'method' => 'textDocument/semanticTokens/full',
+    'params' => array('textDocument' => array('uri' => $docS)),
+));
+$resp = $client->waitResponse(40);
+$semData = ($resp !== null && isset($resp['result']['data']) && is_array($resp['result']['data']))
+    ? $resp['result']['data'] : array();
+check('semanticTokens 返回五元组扁平数组（data 长度 = token 数 × 5）', count($semData) > 0 && count($semData) % 5 === 0,
+    'data 长度：' . count($semData));
+$deltaOk = true;
+$decoded = decodeSemanticTokens($semData, $deltaOk);
+check('delta 编码合法（全部增量非负，可无损解码回绝对偏移）', $deltaOk && count($decoded) > 0);
+// 期望 token（图例下标：0=directive 1=directiveClose 2=output 3=filter 4=string 5=comment-literal）
+$expectedTokens = array(
+    array('line' => 0, 'char' => 5, 'len' => 2, 'type' => 0),  // if
+    array('line' => 0, 'char' => 23, 'len' => 3, 'type' => 1), // /if
+    array('line' => 1, 'char' => 1, 'len' => 5, 'type' => 2),  // $name
+    array('line' => 1, 'char' => 7, 'len' => 6, 'type' => 3),  // escape
+    array('line' => 2, 'char' => 5, 'len' => 7, 'type' => 0),  // literal
+    array('line' => 2, 'char' => 34, 'len' => 8, 'type' => 1), // /literal
+    array('line' => 3, 'char' => 0, 'len' => 15, 'type' => 5), // <!--{* 注释 *}-->（UTF-16 计 15）
+    array('line' => 4, 'char' => 5, 'len' => 5, 'type' => 0),  // trans
+    array('line' => 4, 'char' => 15, 'len' => 8, 'type' => 4), // "apples"（key= 之后）
+);
+check('token 总数与全部（行,列,长度,类型）精确匹配', $decoded === $expectedTokens,
+    '解码结果：' . json_encode($decoded) . "\n    期望：" . json_encode($expectedTokens));
+$literalContentTokens = 0;
+foreach ($decoded as $t) {
+    // literal 内容区：line2 的 16..28（开/闭标签之外）
+    if ($t['line'] === 2 && $t['char'] >= 16 && $t['char'] < 29) {
+        $literalContentTokens++;
+    }
+}
+check('literal 保护区内容不产 token（{$v} 透传），开/闭标签仍着色', $literalContentTokens === 0
+    && count($decoded) === 9,
+    json_encode(array_filter($decoded, function ($t) { return $t['line'] === 2; })));
+
+/* ------------------------------ 11. shutdown → exit ------------------------------ */
+
+echo "\n[11] shutdown → exit 优雅退出\n";
 $code = $client->stop(true);
 check('shutdown → exit 后进程退出码 0', $code === 0, '实际退出码：' . var_export($code, true));
 
@@ -800,6 +889,127 @@ $stderrLog = is_file($stderrFile) ? file_get_contents($stderrFile) : '';
 check('STDERR 中文日志（含启动与引擎加载记录）', strpos($stderrLog, '已启动') !== false
     && strpos($stderrLog, '引擎诊断后端已加载') !== false,
     $stderrLog !== '' ? '' : 'stderr 为空');
+
+/* ------------------------------ 12. 自定义定界符（独立 server 实例） ------------------------------ */
+
+echo "\n[12] 自定义定界符贯通（[% %] + {\\$ \\$}，独立 server 实例）\n";
+$customStderr = rtrim(sys_get_temp_dir(), '/') . '/zpte-lsp-e2e-stderr-custom-' . getmypid() . '.log';
+@unlink($customStderr);
+$customClient = new E2eClient(PHP_BINARY . ' ' . escapeshellarg($serverScript), $customStderr);
+$customClient->send(array(
+    'jsonrpc' => '2.0',
+    'id' => 1,
+    'method' => 'initialize',
+    'params' => array(
+        'processId' => getmypid(),
+        'rootUri' => 'file://' . $tmpDir,
+        'capabilities' => array(),
+        'initializationOptions' => array(
+            'zpte' => array(
+                'tplDir' => $tmpDir,
+                'delimiters' => array(
+                    'logicLeft' => '[%',
+                    'logicRight' => '%]',
+                    'varLeft' => '{$',
+                    'varRight' => '$}',
+                ),
+            ),
+        ),
+    ),
+));
+$initResp = $customClient->waitResponse(1);
+check('自定义 server：initialize 成功（含 delimiters 配置）', $initResp !== null && isset($initResp['result']['capabilities']));
+
+// 补全：`[%` 后指令清单
+$docC2 = docUri($tmpDir, 'custom-open.htm');
+$customClient->send(didOpen($docC2, '[%'));
+$customClient->drainDiagnostics($docC2);
+$customClient->send(array(
+    'jsonrpc' => '2.0', 'id' => 2, 'method' => 'textDocument/completion',
+    'params' => array(
+        'textDocument' => array('uri' => $docC2),
+        'position' => array('line' => 0, 'character' => 2), // `[%` 之后
+    ),
+));
+$resp = $customClient->waitResponse(2);
+$items = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$labels = array();
+foreach ($items as $it) {
+    if (isset($it['label'])) {
+        $labels[] = $it['label'];
+    }
+}
+check('自定义定界符：`[%` 后补全指令清单', in_array('if', $labels, true) && in_array('/if', $labels, true) && count($items) >= 50,
+    '响应条目数：' . count($items));
+
+// 过滤器补全：`{$name|` 后（自定义输出定界符）
+$docF2 = docUri($tmpDir, 'custom-filter.htm');
+$customClient->send(didOpen($docF2, "{\$name|"));
+$customClient->drainDiagnostics($docF2);
+$customClient->send(array(
+    'jsonrpc' => '2.0', 'id' => 3, 'method' => 'textDocument/completion',
+    'params' => array(
+        'textDocument' => array('uri' => $docF2),
+        'position' => array('line' => 0, 'character' => 7), // `|` 之后
+    ),
+));
+$resp = $customClient->waitResponse(3);
+$items = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$labels = array();
+foreach ($items as $it) {
+    if (isset($it['label'])) {
+        $labels[] = $it['label'];
+    }
+}
+check('自定义定界符：`{$x|` 后补全过滤器清单', in_array('escape', $labels, true) && in_array('upper', $labels, true));
+
+// 悬停：自定义逻辑标签内的指令名
+$docH2 = docUri($tmpDir, 'custom-hover.htm');
+$customClient->send(didOpen($docH2, "[%if \$flag%]X[%/if%]\n{\$name|escape\$}"));
+$customClient->drainDiagnostics($docH2);
+$customClient->send(array(
+    'jsonrpc' => '2.0', 'id' => 4, 'method' => 'textDocument/hover',
+    'params' => array(
+        'textDocument' => array('uri' => $docH2),
+        'position' => array('line' => 0, 'character' => 3), // `if` 之上
+    ),
+));
+$resp = $customClient->waitResponse(4);
+$hover = ($resp !== null) ? $resp['result'] : null;
+check('自定义定界符：悬停指令名 → Markdown 文档', $hover !== null
+    && isset($hover['contents']['value'])
+    && strpos($hover['contents']['value'], '指令 `if`') !== false
+    && isset($hover['range'])
+    && $hover['range']['start']['line'] === 0 && $hover['range']['start']['character'] === 2
+    && $hover['range']['end']['character'] === 4,
+    json_encode($hover, JSON_UNESCAPED_UNICODE));
+
+// semanticTokens：自定义组合
+$customClient->send(array(
+    'jsonrpc' => '2.0', 'id' => 5, 'method' => 'textDocument/semanticTokens/full',
+    'params' => array('textDocument' => array('uri' => $docH2)),
+));
+$resp = $customClient->waitResponse(5);
+$semData = ($resp !== null && isset($resp['result']['data']) && is_array($resp['result']['data']))
+    ? $resp['result']['data'] : array();
+$deltaOk = true;
+$decoded = decodeSemanticTokens($semData, $deltaOk);
+$expectedTokens = array(
+    array('line' => 0, 'char' => 2, 'len' => 2, 'type' => 0),  // if
+    array('line' => 0, 'char' => 15, 'len' => 3, 'type' => 1), // /if
+    array('line' => 1, 'char' => 2, 'len' => 4, 'type' => 2),  // name（值段）
+    array('line' => 1, 'char' => 7, 'len' => 6, 'type' => 3),  // escape（过滤器）
+);
+check('自定义定界符：semanticTokens 按配置扫描（token 数/类型/偏移精确匹配）',
+    $deltaOk && $decoded === $expectedTokens,
+    '解码结果：' . json_encode($decoded) . "\n    期望：" . json_encode($expectedTokens));
+
+$code = $customClient->stop(true);
+check('自定义 server：shutdown → exit 退出码 0', $code === 0, '实际退出码：' . var_export($code, true));
+$customLog = is_file($customStderr) ? file_get_contents($customStderr) : '';
+check('自定义 server：STDERR 记录定界符配置生效', strpos($customLog, '定界符配置生效') !== false
+    && strpos($customLog, '[%') !== false,
+    $customLog !== '' ? '' : 'stderr 为空');
 
 echo "\n────────────────────────────────\n";
 echo "通过 {$passCount} 项，失败 {$failCount} 项\n";
