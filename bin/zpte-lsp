@@ -1,0 +1,46 @@
+#!/usr/bin/env php
+<?php
+/**
+ * ZPTE 语言服务器入口（bin/zpte-lsp）
+ *
+ * 用法（由 LSP client 启动，一般不手动调用）：
+ *   php bin/zpte-lsp
+ *
+ * 协议：stdIO JSON-RPC 2.0（Content-Length 帧头 + JSON body）。
+ * stdout 只走协议帧；日志全部输出到 STDERR。
+ *
+ * 可选环境变量：
+ *   ZPTE_ENGINE_PATH  引擎 Template.php 路径（缺省找同级 ../php-template-engine）；
+ *                     也可在 initialize 的 initializationOptions.zpte.enginePath 指定。
+ */
+
+// 全部错误以 STDERR 可见的方式保留，但不污染 stdout 协议通道
+error_reporting(E_ALL);
+ini_set('display_errors', 'stderr');
+
+if (PHP_SAPI !== 'cli') {
+    fwrite(STDERR, 'zpte-language-server 仅支持命令行（cli）运行' . PHP_EOL);
+    exit(1);
+}
+
+// 项目根目录（供各模块定位 data/ 与引擎）
+define('ZPTE_LSP_ROOT', dirname(__DIR__));
+
+// 极简自动加载：ZpteLsp_<Name> → src/Name.php（零 Composer 依赖）
+spl_autoload_register(function ($class) {
+    if (strpos($class, 'ZpteLsp_') === 0) {
+        $file = ZPTE_LSP_ROOT . '/src/' . substr($class, strlen('ZpteLsp_')) . '.php';
+        if (is_file($file)) {
+            require_once $file;
+        }
+    }
+});
+
+// 数据文件前置检查：缺失时给出中文提示后退出（避免空转）
+if (!is_file(ZPTE_LSP_ROOT . '/data/zpte.json')) {
+    fwrite(STDERR, '[zpte-language-server] 致命错误：缺少数据文件 data/zpte.json' . PHP_EOL);
+    exit(1);
+}
+
+$server = new ZpteLsp_Server();
+$server->run();

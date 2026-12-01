@@ -1,0 +1,140 @@
+<?php
+/**
+ * textDocument/definition（include / include_once / template / extends 路径跳转）
+ *
+ * 光标位于上述指令标签内时，提取路径参数并解析为目标模板文件：
+ *   解析规则：configuration 的 tplDir（initialize 时 client 经
+ *   initializationOptions.zpte.tplDir 传入）+ 相对路径；路径无扩展名时
+ *   自动补 .htm（先试原样、再试补 .htm）。
+ *
+ * 返回 Location（file URI + 目标文件首 range）；解析失败返回 null。
+ */
+
+class ZpteLsp_DefinitionProvider
+{
+    /** @var array 支持路径跳转的指令清单 */
+    private $pathDirectives = array('template', 'include', 'include_once', 'extends');
+
+    /** @var string 模板根目录（tplDir） */
+    private $tplDir;
+
+    /**
+     * @param string $tplDir 模板根目录
+     */
+    public function __construct($tplDir)
+    {
+        $this->tplDir = rtrim((string)$tplDir, "/\\");
+    }
+
+    /**
+     * 计算定义位置
+     *
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @param array $position LSP 位置
+     * @return array|null Location
+     */
+    public function definition($doc, $position)
+    {
+        if ($this->tplDir === '') {
+            return null;
+        }
+        $text = $doc->getText();
+        $offset = $doc->positionToOffset($position);
+
+        // 定位光标所在的逻辑标签（向前找 <!--{，向后找 }-->）
+        $tagOpen = strrpos(substr($text, 0, $offset), '<!--{');
+        if ($tagOpen === false) {
+            return null;
+        }
+        $tagClose = strpos($text, '}-->', $tagOpen + 5);
+        if ($tagClose === false) {
+            return null;
+        }
+        // 光标必须落在标签跨度之内（否则属于标签后的普通文本）
+        if ($offset > $tagClose + 4 || $offset < $tagOpen) {
+            return null;
+        }
+        $body = substr($text, $tagOpen + 5, $tagClose - ($tagOpen + 5));
+        // 空白控制修饰符
+        if (isset($body[0]) && $body[0] === '-') {
+            $body = substr($body, 1);
+        }
+        // 解析「指令名 + 参数」
+        if (!preg_match('/^([A-Za-z][A-Za-z0-9_-]*)\s+(.*)$/s', $body, $m)) {
+            return null;
+        }
+        $name = $m[1];
+        if (!in_array($name, $this->pathDirectives, true)) {
+            return null;
+        }
+        // 路径参数：名称后的第一个 token（可带引号）
+        $args = ltrim($m[2]);
+        if (!preg_match('/^(["\']?)([^"\'}\s]+)\1/', $args, $pm)) {
+            return null;
+        }
+        $relativePath = $pm[2];
+        if ($relativePath === '') {
+            return null;
+        }
+
+        $target = $this->resolvePath($relativePath);
+        if ($target === null) {
+            return null;
+        }
+        return array(
+            'uri' => $this->pathToUri($target),
+            'range' => array(
+                'start' => array('line' => 0, 'character' => 0),
+                'end' => array('line' => 0, 'character' => 0),
+            ),
+        );
+    }
+
+    /**
+     * 解析相对路径为真实文件（tplDir + 相对路径 + 自动补 .htm）
+     *
+     * @param string $relativePath 相对路径
+     * @return string|null 目标文件绝对路径（不存在返回 null）
+     */
+    private function resolvePath($relativePath)
+    {
+        // 禁止绝对路径与越出 tplDir 的相对路径（与引擎路径安全语义保持一致）
+        if ($relativePath === '' || $relativePath[0] === '/' || $relativePath[0] === '\\'
+            || strpos($relativePath, '..') !== false) {
+            return null;
+        }
+        $candidates = array($relativePath);
+        // 自动补 .htm（无扩展名时）
+        if (pathinfo($relativePath, PATHINFO_EXTENSION) === '') {
+            $candidates[] = $relativePath . '.htm';
+        }
+        foreach ($candidates as $candidate) {
+            $full = $this->tplDir . '/' . $candidate;
+            $real = realpath($full);
+            if ($real !== false && is_file($real)) {
+                // realpath 后仍在 tplDir 内（防符号链接越界）
+                $realBase = realpath($this->tplDir);
+                if ($realBase !== false && strpos($real, $realBase) === 0) {
+                    return $real;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 本地路径 → file URI
+     * @param string $path 绝对路径
+     * @return string
+     */
+    private function pathToUri($path)
+    {
+        $path = str_replace('\\', '/', $path);
+        // URI 百分号编码（保留常见安全字符）
+        $parts = explode('/', $path);
+        foreach ($parts as $i => $part) {
+            $parts[$i] = rawurlencode($part);
+        }
+        return 'file://' . implode('/', $parts);
+    }
+}

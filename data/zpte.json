@@ -1,0 +1,1036 @@
+{
+  "$comment": "ZPTE 模板语言补全/悬停的唯一数据源（zpte-language-server）。本文件为 zpte-vscode 仓库 data/zpte.json v0.3.0 的副本，后续在本仓库独立演进；清单须与引擎仓库 php-template-engine 保持一致：Template.php 的 testTypeNames()、registerDirective 内置保留清单，以及 plugins/*.php 的 registerFunction/registerDirective 注册名。漂移检测：本仓库 scripts/check-data.mjs 直接对照引擎源码，不经过 zpte-vscode。",
+  "languageId": "zpte",
+  "version": "0.3.0",
+  "delimiters": {
+    "logic": ["<!--{", "}-->"],
+    "output": ["{", "}"],
+    "comment": ["<!--{*", "*}-->"]
+  },
+  "directives": [
+    {
+      "name": "if",
+      "syntax": "<!--{if $cond}-->…<!--{/if}-->",
+      "args": "$cond",
+      "block": true,
+      "plugin": null,
+      "desc": {
+        "zh": "条件判断：条件为真时渲染块内内容，条件可写任意 PHP 表达式或 is 测试。",
+        "en": "Conditional block: renders its content when the condition is truthy; any PHP expression or is-test is allowed."
+      },
+      "sample": "<!--{if $user is not null}-->\n  <p>{$user.name|escape}</p>\n<!--{/if}-->"
+    },
+    {
+      "name": "elseif",
+      "syntax": "<!--{elseif $cond}-->",
+      "args": "$cond",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "if 块的追加分支：必须位于 if/elseif 之后、else 之前。",
+        "en": "Extra branch of an if block: must follow if/elseif and precede else."
+      },
+      "sample": "<!--{if $n > 90}-->A<!--{elseif $n > 60}-->B<!--{/if}-->"
+    },
+    {
+      "name": "else",
+      "syntax": "<!--{else}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "if 块的兜底分支：前面所有条件都不成立时渲染。",
+        "en": "Fallback branch of an if block: rendered when none of the previous conditions matched."
+      },
+      "sample": "<!--{if $ok}-->是<!--{else}-->否<!--{/if}-->"
+    },
+    {
+      "name": "/if",
+      "syntax": "<!--{/if}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "闭合 if 块：与最近的未闭合 if 配对，块嵌套必须后开先闭。",
+        "en": "Closes an if block: pairs with the nearest unclosed if; nesting must be properly balanced."
+      },
+      "sample": "<!--{if $a}-->x<!--{/if}-->"
+    },
+    {
+      "name": "loop",
+      "syntax": "<!--{loop $arr as $item}-->…<!--{/loop}-->",
+      "args": "$arr as $item（另有 $arr $k => $v、$arr AS $v 等共 6 种写法）",
+      "block": true,
+      "plugin": null,
+      "desc": {
+        "zh": "数组/可遍历对象循环，支持 6 种书写格式；自动提供 $_zte_loop（index/iteration/first/last/length/even/odd/remaining/parent）。",
+        "en": "Loops over arrays or Traversables in six syntactic forms; exposes $_zte_loop (index/iteration/first/last/length/even/odd/remaining/parent)."
+      },
+      "sample": "<!--{loop $rows as $row}-->\n  <li>{$row.title}</li>\n<!--{/loop}-->"
+    },
+    {
+      "name": "loop-else",
+      "syntax": "<!--{loop-else}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "loop 的空态分支：仅当被循环的数组为空（或不可遍历）时渲染。",
+        "en": "Empty-state branch of loop: rendered only when the iterated value is empty or not traversable."
+      },
+      "sample": "<!--{loop $rows as $row}-->x<!--{loop-else}-->暂无数据<!--{/loop}-->"
+    },
+    {
+      "name": "/loop",
+      "syntax": "<!--{/loop}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "闭合 loop 块。",
+        "en": "Closes a loop block."
+      },
+      "sample": "<!--{loop $rows as $row}-->x<!--{/loop}-->"
+    },
+    {
+      "name": "foreach",
+      "syntax": "<!--{foreach $arr as $k => $v}-->…<!--{/foreach}-->",
+      "args": "$arr as $k => $v",
+      "block": true,
+      "plugin": null,
+      "desc": {
+        "zh": "原生 foreach 语义循环；空数组时整块不执行，空态请用 foreach-else。",
+        "en": "Native foreach semantics; the block is skipped for empty arrays — use foreach-else for the empty state."
+      },
+      "sample": "<!--{foreach $rows as $k => $v}-->\n  <p>{$k}: {$v}</p>\n<!--{/foreach}-->"
+    },
+    {
+      "name": "foreach-else",
+      "syntax": "<!--{foreach-else}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "foreach 的空态分支：仅当数组为空且不是 Traversable 时渲染。",
+        "en": "Empty-state branch of foreach: rendered only when the value is an empty array and not a Traversable."
+      },
+      "sample": "<!--{foreach $rows as $v}-->x<!--{foreach-else}-->空<!--{/foreach}-->"
+    },
+    {
+      "name": "/foreach",
+      "syntax": "<!--{/foreach}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "闭合 foreach 块。",
+        "en": "Closes a foreach block."
+      },
+      "sample": "<!--{foreach $rows as $v}-->x<!--{/foreach}-->"
+    },
+    {
+      "name": "for",
+      "syntax": "<!--{for $i = 0; $i < 10; $i++}-->…<!--{/for}-->",
+      "args": "$i = 0; $i < 10; $i++",
+      "block": true,
+      "plugin": null,
+      "desc": {
+        "zh": "计数循环：头部为 PHP for 的三段表达式。",
+        "en": "Counting loop: the body of the tag is the three-part PHP for expression."
+      },
+      "sample": "<!--{for $i = 0; $i < 3; $i++}-->\n  <span>{$i}</span>\n<!--{/for}-->"
+    },
+    {
+      "name": "for-else",
+      "syntax": "<!--{for-else}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "for 循环的结束标记（历史遗留）：不提供 else 语义，其后的内容在循环结束后照常输出。",
+        "en": "Legacy end marker for for loops: no else semantics — content after it is simply rendered once the loop finishes."
+      },
+      "sample": "<!--{for $i = 0; $i < 3; $i++}-->x<!--{for-else}-->循环结束<!--{/for}-->"
+    },
+    {
+      "name": "/for",
+      "syntax": "<!--{/for}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "闭合 for 块。",
+        "en": "Closes a for block."
+      },
+      "sample": "<!--{for $i = 0; $i < 3; $i++}-->x<!--{/for}-->"
+    },
+    {
+      "name": "switch",
+      "syntax": "<!--{switch $value}-->…<!--{/switch}-->",
+      "args": "$value",
+      "block": true,
+      "plugin": null,
+      "desc": {
+        "zh": "分支块：选择表达式支持一层嵌套括号，配合 case/default/break-case/break-default 使用。",
+        "en": "Branch block: the selector supports one level of nested parentheses; combine with case/default/break-case/break-default."
+      },
+      "sample": "<!--{switch $status}-->\n  <!--{case 'active'}-->活跃\n  <!--{default}-->未知\n<!--{/switch}-->"
+    },
+    {
+      "name": "case",
+      "syntax": "<!--{case 'value'}-->",
+      "args": "'value'",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "switch 分支：值为表达式，命中后执行本分支内容（自动 break）。",
+        "en": "switch branch: the value is an expression; on a match the branch runs and breaks automatically."
+      },
+      "sample": "<!--{case $type}-->命中<!--{/switch}-->"
+    },
+    {
+      "name": "default",
+      "syntax": "<!--{default}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "switch 的默认分支：所有 case 未命中时执行。",
+        "en": "Default branch of switch: runs when no case matched."
+      },
+      "sample": "<!--{switch $x}--><!--{default}-->其它<!--{/switch}-->"
+    },
+    {
+      "name": "break-case",
+      "syntax": "<!--{break-case 'value'}-->",
+      "args": "'value'",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "switch 内 fall-through：跳出当前 case 后继续执行下一个 case 标签。",
+        "en": "Fall-through inside switch: breaks the current case and continues at the next case label."
+      },
+      "sample": "<!--{case 'a'}-->x<!--{break-case 'b'}-->y<!--{/switch}-->"
+    },
+    {
+      "name": "break-default",
+      "syntax": "<!--{break-default}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "switch 内 fall-through 到 default 分支。",
+        "en": "Fall-through to the default branch inside a switch."
+      },
+      "sample": "<!--{case 'a'}-->x<!--{break-default}-->y<!--{/switch}-->"
+    },
+    {
+      "name": "/switch",
+      "syntax": "<!--{/switch}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "闭合 switch 块。",
+        "en": "Closes a switch block."
+      },
+      "sample": "<!--{switch $x}--><!--{default}-->y<!--{/switch}-->"
+    },
+    {
+      "name": "break",
+      "syntax": "<!--{break}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "跳出当前 switch 分支（循环中请用 continue 或循环控制）。",
+        "en": "Breaks out of the current switch branch."
+      },
+      "sample": "<!--{case 'x'}--><!--{break}--><!--{/switch}-->"
+    },
+    {
+      "name": "continue",
+      "syntax": "<!--{continue}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "跳过本次循环，进入下一次迭代（仅在循环体内有效）。",
+        "en": "Skips the rest of the current iteration and continues with the next one (loop bodies only)."
+      },
+      "sample": "<!--{loop $rows as $row}--><!--{continue}--><!--{/loop}-->"
+    },
+    {
+      "name": "php",
+      "syntax": "<!--{php}-->…<!--{/php}-->",
+      "args": "",
+      "block": true,
+      "plugin": null,
+      "desc": {
+        "zh": "原生 PHP 代码块：编译时原样内联；沙箱模式（tpl_sandbox）下被禁用。",
+        "en": "Raw PHP block: inlined verbatim at compile time; disabled in sandbox mode (tpl_sandbox)."
+      },
+      "sample": "<!--{php}-->\n  $x = 1 + 1;\n<!--{/php}-->"
+    },
+    {
+      "name": "/php",
+      "syntax": "<!--{/php}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "闭合 php 代码块。",
+        "en": "Closes a php block."
+      },
+      "sample": "<!--{php}-->$x = 1;<!--{/php}-->"
+    },
+    {
+      "name": "literal",
+      "syntax": "<!--{literal}-->…<!--{/literal}-->",
+      "args": "",
+      "block": true,
+      "plugin": null,
+      "desc": {
+        "zh": "字面块：内容完全不解析、不插值，原样输出，适合展示模板语法本身或嵌入前端模板。",
+        "en": "Literal block: content is not parsed or interpolated and is emitted verbatim; handy for showing template syntax or embedding front-end templates."
+      },
+      "sample": "<!--{literal}-->\n  {$var} 与 <!--{if $x}--> 原样呈现\n<!--{/literal}-->"
+    },
+    {
+      "name": "/literal",
+      "syntax": "<!--{/literal}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "闭合 literal 块。",
+        "en": "Closes a literal block."
+      },
+      "sample": "<!--{literal}-->x<!--{/literal}-->"
+    },
+    {
+      "name": "set",
+      "syntax": "<!--{set $var = 表达式}-->",
+      "args": "$var = 表达式",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "在模板作用域内给变量赋值，右侧为任意 PHP 表达式。",
+        "en": "Assigns a template-scoped variable; the right side is any PHP expression."
+      },
+      "sample": "<!--{set $total = count($rows)}-->{$total}"
+    },
+    {
+      "name": "template",
+      "syntax": "<!--{template child.htm}-->",
+      "args": "child.htm [with=[…]] [only]",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "引入子模板，路径按父模板相对解析；with=[…] 传参（子模板独立作用域），only 表示不继承调用方上下文。",
+        "en": "Includes a child template resolved relative to the parent; with=[…] passes variables in an isolated scope and only disables context inheritance."
+      },
+      "sample": "<!--{template card.htm with=[\"title\"=>$t]} only-->"
+    },
+    {
+      "name": "include",
+      "syntax": "<!--{include helper.php}-->",
+      "args": "helper.php",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "直接引入并执行 PHP 文件（路径相对模板目录）；沙箱模式下被禁用。",
+        "en": "Includes and executes a PHP file (path relative to the template directory); disabled in sandbox mode."
+      },
+      "sample": "<!--{include helper.php}-->"
+    },
+    {
+      "name": "include_once",
+      "syntax": "<!--{include_once helper.php}-->",
+      "args": "helper.php",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "同 include，但同一请求内只引入一次；沙箱模式下被禁用。",
+        "en": "Same as include but only once per request; disabled in sandbox mode."
+      },
+      "sample": "<!--{include_once helper.php}-->"
+    },
+    {
+      "name": "autoescape",
+      "syntax": "<!--{autoescape js}-->…<!--{/autoescape}-->",
+      "args": "js | url | css | html",
+      "block": true,
+      "plugin": null,
+      "desc": {
+        "zh": "上下文转义块：块内输出按 js/url/css/html 上下文转义，优先于全局 auto_escape。",
+        "en": "Context-aware escaping block: outputs inside are escaped for js/url/css/html and take precedence over global auto_escape."
+      },
+      "sample": "<script>var s = <!--{autoescape js}-->{$userInput}<!--{/autoescape}-->;</script>"
+    },
+    {
+      "name": "/autoescape",
+      "syntax": "<!--{/autoescape}-->",
+      "args": "",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "闭合 autoescape 块。",
+        "en": "Closes an autoescape block."
+      },
+      "sample": "<!--{autoescape html}-->{$v}<!--{/autoescape}-->"
+    },
+    {
+      "name": "trans",
+      "syntax": "<!--{trans key=\"apples\" count=\"$n\"}-->",
+      "args": "key=\"…\" count=\"$expr\" zero=\"…\" one=\"…\" other=\"…\"",
+      "block": false,
+      "plugin": null,
+      "desc": {
+        "zh": "i18n 复数化输出：优先查语言包键并替换 %d 占位，未命中回退 zero/one/other 三形态。",
+        "en": "i18n pluralization: looks up the language-pack key and substitutes %d, falling back to the zero/one/other forms."
+      },
+      "sample": "<!--{trans key=\"apples\" count=\"$n\" zero=\"无苹果\" one=\"1 apple\" other=\"%d apples\"}-->"
+    },
+    {
+      "name": "extends",
+      "syntax": "<!--{extends base.htm}-->",
+      "args": "base.htm",
+      "block": false,
+      "plugin": "template-inheritance",
+      "desc": {
+        "zh": "声明父模板，必须位于模板首行（忽略空白与注释）；需加载 template-inheritance 插件。",
+        "en": "Declares the parent template; must be the first line (ignoring whitespace and comments). Requires the template-inheritance plugin."
+      },
+      "sample": "<!--{extends layout/base.htm}-->\n<!--{block name=\"content\"}-->页面内容<!--{/block}-->"
+    },
+    {
+      "name": "block",
+      "syntax": "<!--{block name=\"content\"}-->…<!--{/block}-->",
+      "args": "name=\"…\" [append|prepend]",
+      "block": true,
+      "plugin": "template-inheritance",
+      "desc": {
+        "zh": "模板继承内容块：父模板占位、子模板覆盖；append/prepend 在父内容后/前追加。需加载 template-inheritance 插件。",
+        "en": "Inheritance content block: placeholder in the parent, override in the child; append/prepend add before or after the parent content. Requires the template-inheritance plugin."
+      },
+      "sample": "<!--{block name=\"content\"}-->\n  <p>页面内容</p>\n  <!--{parent}-->\n<!--{/block}-->"
+    },
+    {
+      "name": "/block",
+      "syntax": "<!--{/block}-->",
+      "args": "",
+      "block": false,
+      "plugin": "template-inheritance",
+      "desc": {
+        "zh": "闭合 block 内容块。",
+        "en": "Closes a block content region."
+      },
+      "sample": "<!--{block name=\"head\"}-->x<!--{/block}-->"
+    },
+    {
+      "name": "parent",
+      "syntax": "<!--{parent}-->",
+      "args": "",
+      "block": false,
+      "plugin": "template-inheritance",
+      "desc": {
+        "zh": "在 block 内插入父模板该块的原始内容（只能用于 block 内）。",
+        "en": "Emits the parent template's original block content inside a block (valid only within a block)."
+      },
+      "sample": "<!--{block name=\"header\"}--><!--{parent}--><nav>追加导航</nav><!--{/block}-->"
+    },
+    {
+      "name": "custom-loop",
+      "syntax": "<!--{custom-loop $arr as $item}-->…<!--{/custom-loop}-->",
+      "args": "$arr as $item",
+      "block": true,
+      "plugin": "custom-loop",
+      "desc": {
+        "zh": "插件提供的自定义循环，用法同 loop 的简写形式；需加载 custom-loop 插件。",
+        "en": "Plugin-provided custom loop with loop-like shorthand syntax. Requires the custom-loop plugin."
+      },
+      "sample": "<!--{custom-loop $rows as $row}-->\n  <div>{$row}</div>\n<!--{/custom-loop}-->"
+    },
+    {
+      "name": "/custom-loop",
+      "syntax": "<!--{/custom-loop}-->",
+      "args": "",
+      "block": false,
+      "plugin": "custom-loop",
+      "desc": {
+        "zh": "闭合 custom-loop 块。",
+        "en": "Closes a custom-loop block."
+      },
+      "sample": "<!--{custom-loop $rows as $row}-->x<!--{/custom-loop}-->"
+    },
+    {
+      "name": "when",
+      "syntax": "<!--{when $cond}-->…<!--{end-when}-->",
+      "args": "$cond",
+      "block": true,
+      "plugin": "when-directive",
+      "desc": {
+        "zh": "插件条件指令，语义等同 if；需加载 when-directive 插件，与 end-when 配对。",
+        "en": "Plugin conditional directive equivalent to if; requires the when-directive plugin and pairs with end-when."
+      },
+      "sample": "<!--{when $score >= 90}-->优秀<!--{end-when}-->"
+    },
+    {
+      "name": "else-when",
+      "syntax": "<!--{else-when $cond}-->",
+      "args": "$cond（可省略）",
+      "block": false,
+      "plugin": "when-directive",
+      "desc": {
+        "zh": "when 块的追加分支；省略条件时等同 else。",
+        "en": "Extra branch of a when block; without a condition it behaves like else."
+      },
+      "sample": "<!--{when $n > 1}-->多<!--{else-when}-->少<!--{end-when}-->"
+    },
+    {
+      "name": "end-when",
+      "syntax": "<!--{end-when}-->",
+      "args": "",
+      "block": false,
+      "plugin": "when-directive",
+      "desc": {
+        "zh": "闭合 when 块：与最近的未闭合 when 配对，编译期校验配对关系。",
+        "en": "Closes a when block; pairing with the nearest unclosed when is validated at compile time."
+      },
+      "sample": "<!--{when $ok}-->x<!--{end-when}-->"
+    },
+    {
+      "name": "date-format",
+      "syntax": "<!--{date-format Y-m-d}-->",
+      "args": "Y-m-d",
+      "block": false,
+      "plugin": "date-format",
+      "desc": {
+        "zh": "插件指令：输出当前时间的格式化结果（date($format)），默认 Y-m-d H:i:s。",
+        "en": "Plugin directive: emits the current time formatted with date($format), defaulting to Y-m-d H:i:s."
+      },
+      "sample": "<!--{date-format Y-m-d H:i}-->"
+    },
+    {
+      "name": "debug-info",
+      "syntax": "<!--{debug-info}-->",
+      "args": "[full|vars|stack|all]",
+      "block": false,
+      "plugin": "debug-info",
+      "desc": {
+        "zh": "插件指令：输出运行时调试信息（时间/内存/变量/堆栈）；仅 tpl_debug 开启时输出，关闭时零泄露。",
+        "en": "Plugin directive: prints runtime debug info (time, memory, variables, stack); outputs nothing unless tpl_debug is enabled."
+      },
+      "sample": "<!--{debug-info vars}-->"
+    },
+    {
+      "name": "seo_meta",
+      "syntax": "<!--{seo_meta title=\"…\" description=\"…\"}-->",
+      "args": "title=\"…\" description=\"…\"（$ 开头为表达式）",
+      "block": false,
+      "plugin": "seo",
+      "desc": {
+        "zh": "插件指令：输出 meta 标签组（title 生成 <title>，其余生成 <meta name>），属性值自动 HTML 转义。",
+        "en": "Plugin directive: emits a meta tag group (<title> for title, <meta name> otherwise) with HTML-escaped values."
+      },
+      "sample": "<!--{seo_meta title=\"{$pageTitle}\" description=\"$desc\"}-->"
+    },
+    {
+      "name": "seo_og",
+      "syntax": "<!--{seo_og title=\"…\" image=\"$img\" type=\"article\"}-->",
+      "args": "任意 og 属性名=\"…\"",
+      "block": false,
+      "plugin": "seo",
+      "desc": {
+        "zh": "插件指令：输出 Open Graph 标签组，属性名自动加 og: 前缀。",
+        "en": "Plugin directive: emits Open Graph tags, prefixing every property with og:."
+      },
+      "sample": "<!--{seo_og title=\"$title\" image=\"$cover\" type=\"article\"}-->"
+    },
+    {
+      "name": "seo_jsonld",
+      "syntax": "<!--{seo_jsonld $data}-->",
+      "args": "$data",
+      "block": false,
+      "plugin": "seo",
+      "desc": {
+        "zh": "插件指令：输出 JSON-LD 结构化数据 <script> 标签，参数为数组表达式。",
+        "en": "Plugin directive: emits a JSON-LD <script> tag from an array expression."
+      },
+      "sample": "<!--{seo_jsonld [\"@context\"=>\"https://schema.org\",\"@type\"=>\"Article\"]}-->"
+    },
+    {
+      "name": "macro",
+      "syntax": "<!--{macro name=\"fmt\" arg=\"默认值\"}-->…<!--{/macro}-->",
+      "args": "name=\"宏名\" 形参=\"默认值\"",
+      "block": true,
+      "plugin": "macros",
+      "desc": {
+        "zh": "定义可复用宏：name 为宏名，其余属性是形参及默认值；需加载 macros 插件，先定义后调用。",
+        "en": "Defines a reusable macro: name is the macro name and the remaining attributes are parameters with defaults. Requires the macros plugin; define before use."
+      },
+      "sample": "<!--{macro name=\"fmtDate\" date=\"\" format=\"Y-m-d\"}-->\n  {echo date($format, strtotime($date))}\n<!--{/macro}-->"
+    },
+    {
+      "name": "/macro",
+      "syntax": "<!--{/macro}-->",
+      "args": "",
+      "block": false,
+      "plugin": "macros",
+      "desc": {
+        "zh": "闭合 macro 定义块。",
+        "en": "Closes a macro definition."
+      },
+      "sample": "<!--{macro name=\"m\"}-->x<!--{/macro}-->"
+    },
+    {
+      "name": "call",
+      "syntax": "<!--{call name=\"fmt\" arg=\"值\"}-->",
+      "args": "name=\"宏名\" 实参=\"值\"",
+      "block": false,
+      "plugin": "macros",
+      "desc": {
+        "zh": "调用宏：name 指定宏名，其余属性传实参，值可直通 PHP 表达式（如 \"$postDate\"）。",
+        "en": "Calls a macro: name selects it and the remaining attributes pass arguments, which may be PHP expressions (e.g. \"$postDate\")."
+      },
+      "sample": "<!--{call name=\"fmtDate\" date=\"$postDate\" format=\"Y-m-d H:i\"}-->"
+    },
+    {
+      "name": "cache",
+      "syntax": "<!--{cache key=\"…\" time=\"3600\"}-->…<!--{/cache}-->",
+      "args": "key=\"…\" time=\"3600\" if=\"…\" tags=\"…\" depends=\"…\"",
+      "block": true,
+      "plugin": "fragment-cache",
+      "desc": {
+        "zh": "片段缓存块：按 key 缓存渲染结果，time 秒后过期；if 条件缓存、tags 批量清除、depends 值变化自动失效。需加载 fragment-cache 插件。",
+        "en": "Fragment cache: caches rendered output by key for time seconds; if gates caching, tags enable bulk clearing and depends invalidates on change. Requires the fragment-cache plugin."
+      },
+      "sample": "<!--{cache key=\"user_list\" time=\"3600\" tags=\"user\"}-->\n  <div>{$listHtml}</div>\n<!--{/cache}-->"
+    },
+    {
+      "name": "/cache",
+      "syntax": "<!--{/cache}-->",
+      "args": "",
+      "block": false,
+      "plugin": "fragment-cache",
+      "desc": {
+        "zh": "闭合 cache 缓存块。",
+        "en": "Closes a cache block."
+      },
+      "sample": "<!--{cache key=\"k\"}-->x<!--{/cache}-->"
+    }
+  ],
+  "filters": [
+    {
+      "name": "upper",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "转换为大写（strtoupper）。",
+        "en": "Converts the value to uppercase (strtoupper)."
+      },
+      "sample": "{$name|upper}"
+    },
+    {
+      "name": "lower",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "转换为小写（strtolower）。",
+        "en": "Converts the value to lowercase (strtolower)."
+      },
+      "sample": "{$name|lower}"
+    },
+    {
+      "name": "escape",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "HTML 转义（ENT_QUOTES | ENT_SUBSTITUTE，UTF-8），用于防 XSS。",
+        "en": "HTML-escapes the value (ENT_QUOTES | ENT_SUBSTITUTE, UTF-8) to prevent XSS."
+      },
+      "sample": "{$comment|escape}"
+    },
+    {
+      "name": "truncate",
+      "args": "50",
+      "plugin": null,
+      "desc": {
+        "zh": "按 UTF-8 字符截断，默认保留 50 个字符（无 mbstring 依赖）。",
+        "en": "Truncates to N UTF-8 characters (default 50) without requiring mbstring."
+      },
+      "sample": "{$desc|truncate:50|escape}"
+    },
+    {
+      "name": "default",
+      "args": "\"默认值\"",
+      "plugin": null,
+      "desc": {
+        "zh": "值为空时输出默认值（PHP empty 语义）；可替换为任意字面量或表达式。",
+        "en": "Outputs a fallback when the value is empty (PHP empty() semantics); accepts a literal or expression."
+      },
+      "sample": "{$nickname|default:\"匿名\"}"
+    },
+    {
+      "name": "nl2br",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "把换行符转换为 <br>（nl2br）。",
+        "en": "Converts newlines to <br> tags (nl2br)."
+      },
+      "sample": "{$content|nl2br}"
+    },
+    {
+      "name": "date",
+      "args": "\"Y-m-d\"",
+      "plugin": null,
+      "desc": {
+        "zh": "格式化日期：数字按时间戳、其余按 strtotime 解析，默认格式 Y-m-d H:i:s。",
+        "en": "Formats a date: numeric values are timestamps, everything else goes through strtotime; default format is Y-m-d H:i:s."
+      },
+      "sample": "{$createdAt|date:\"Y-m-d\"}"
+    },
+    {
+      "name": "raw",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "原样输出，禁用自动转义（auto_escape 开启时使用）。",
+        "en": "Emits the value verbatim, disabling automatic escaping when auto_escape is on."
+      },
+      "sample": "{$trustedHtml|raw}"
+    },
+    {
+      "name": "capitalize",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "首字母大写、其余小写。",
+        "en": "Uppercases the first character and lowercases the rest."
+      },
+      "sample": "{$word|capitalize}"
+    },
+    {
+      "name": "title",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "每个单词首字母大写。",
+        "en": "Uppercases the first letter of every word."
+      },
+      "sample": "{$heading|title}"
+    },
+    {
+      "name": "trim",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "去除首尾空白。",
+        "en": "Trims leading and trailing whitespace."
+      },
+      "sample": "{$input|trim}"
+    },
+    {
+      "name": "length",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "长度：字符串按 UTF-8 字符数、数组按元素数。",
+        "en": "Length: UTF-8 character count for strings, element count for arrays."
+      },
+      "sample": "{$items|length}"
+    },
+    {
+      "name": "number_format",
+      "args": "2,'.',','",
+      "plugin": null,
+      "desc": {
+        "zh": "数字格式化，参数为「小数位[,小数点,千分位]」，默认 2 位小数。",
+        "en": "Formats numbers as decimals[, decimal point, thousands separator]; defaults to 2 decimals."
+      },
+      "sample": "{$price|number_format:2,'.',','}"
+    },
+    {
+      "name": "json",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "JSON 编码（JSON_UNESCAPED_UNICODE + HEX 全套），可安全嵌入 JS。",
+        "en": "JSON-encodes with unescaped Unicode plus the HEX flags, safe for embedding in JavaScript."
+      },
+      "sample": "<script>var rows = {$rows|json};</script>"
+    },
+    {
+      "name": "slice",
+      "args": "0,10",
+      "plugin": null,
+      "desc": {
+        "zh": "切片：参数为「偏移[,长度]」，数组用 array_slice、字符串按 UTF-8 字符截取。",
+        "en": "Slices arrays or UTF-8 strings by offset[, length]."
+      },
+      "sample": "{$rows|slice:0,5|json}"
+    },
+    {
+      "name": "first",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "取数组首元素或字符串首字符（UTF-8 安全）。",
+        "en": "Returns the first array element or the first UTF-8 character."
+      },
+      "sample": "{$tags|first}"
+    },
+    {
+      "name": "last",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "取数组末元素或字符串末字符（UTF-8 安全）。",
+        "en": "Returns the last array element or the last UTF-8 character."
+      },
+      "sample": "{$tags|last}"
+    },
+    {
+      "name": "reverse",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "数组逆序或字符串反转（UTF-8 安全）。",
+        "en": "Reverses arrays or UTF-8 strings."
+      },
+      "sample": "{$rows|reverse|json}"
+    },
+    {
+      "name": "merge",
+      "args": "$other",
+      "plugin": null,
+      "desc": {
+        "zh": "合并数组：参数为要并入的数组表达式。",
+        "en": "Merges another array expression into the value."
+      },
+      "sample": "{$base|merge:$extra|json}"
+    },
+    {
+      "name": "round",
+      "args": "2",
+      "plugin": null,
+      "desc": {
+        "zh": "四舍五入到指定精度（默认 0 位）。",
+        "en": "Rounds to the given precision (default 0)."
+      },
+      "sample": "{$score|round:2}"
+    },
+    {
+      "name": "abs",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "取绝对值。",
+        "en": "Returns the absolute value."
+      },
+      "sample": "{$diff|abs}"
+    },
+    {
+      "name": "url_encode",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "URL 编码（rawurlencode，RFC 3986）。",
+        "en": "URL-encodes the value with rawurlencode (RFC 3986)."
+      },
+      "sample": "<a href=\"?q={$keyword|url_encode}\">搜索</a>"
+    },
+    {
+      "name": "page_links",
+      "args": "$total,'?page=%d',2",
+      "plugin": "pagination",
+      "desc": {
+        "zh": "按需插件：生成分页 HTML（上一页/页码窗口/省略号/下一页），参数为「总页数,URL 模式[,窗口半径]」。",
+        "en": "On-demand plugin: renders pagination HTML (previous/next, page window, ellipsis) from total pages, URL pattern and optional window radius."
+      },
+      "sample": "{$page|page_links:$total,'?page=%d',2}"
+    },
+    {
+      "name": "asset",
+      "args": "'/var/www'",
+      "plugin": "asset",
+      "desc": {
+        "zh": "按需插件：为本地资源追加版本号 ?v=<mtime>；外部 URL、已带 query 或文件不存在时原样返回。",
+        "en": "On-demand plugin: appends ?v=<mtime> to local assets; external URLs, URLs with a query string and missing files pass through unchanged."
+      },
+      "sample": "{\"css/app.css\"|asset}"
+    },
+    {
+      "name": "slug",
+      "args": "",
+      "plugin": "text",
+      "desc": {
+        "zh": "按需插件：URL 友好化，保留 Unicode 字母数字，其余字符折叠为连字符。",
+        "en": "On-demand plugin: slugifies text for URLs, keeping Unicode letters and digits and collapsing the rest into hyphens."
+      },
+      "sample": "{\"Hello 世界\"|slug}"
+    },
+    {
+      "name": "excerpt",
+      "args": "100",
+      "plugin": "text",
+      "desc": {
+        "zh": "按需插件：生成摘要，折叠空白、超长截断并追加省略号（默认 100 字符）。",
+        "en": "On-demand plugin: builds an excerpt, collapsing whitespace and appending an ellipsis beyond N characters (default 100)."
+      },
+      "sample": "{$post.content|excerpt:120}"
+    },
+    {
+      "name": "mask",
+      "args": "3,4",
+      "plugin": "text",
+      "desc": {
+        "zh": "按需插件：打码，保留前 N 与后 M 个字符，中间以 **** 替代（默认 3,4）。",
+        "en": "On-demand plugin: masks the value keeping N leading and M trailing characters with **** in between (default 3,4)."
+      },
+      "sample": "{$phone|mask:3,4}"
+    },
+    {
+      "name": "filesize",
+      "args": "",
+      "plugin": "number",
+      "desc": {
+        "zh": "按需插件：字节数人性化（B/KB/MB/GB…）。",
+        "en": "On-demand plugin: human-readable byte size (B/KB/MB/GB…)."
+      },
+      "sample": "{$bytes|filesize}"
+    },
+    {
+      "name": "money",
+      "args": "'¥',2",
+      "plugin": "number",
+      "desc": {
+        "zh": "按需插件：货币格式，参数为「符号[,小数位]」，默认 $ 与 2 位小数。",
+        "en": "On-demand plugin: currency format from symbol[, decimals], defaulting to $ with 2 decimals."
+      },
+      "sample": "{$price|money:'¥',2}"
+    },
+    {
+      "name": "percent",
+      "args": "1",
+      "plugin": "number",
+      "desc": {
+        "zh": "按需插件：百分比，输入为小数（0.855 → 85.5%），参数为小数位。",
+        "en": "On-demand plugin: percentage from a decimal input (0.855 → 85.5%); the argument sets decimals."
+      },
+      "sample": "{$ratio|percent:1}"
+    },
+    {
+      "name": "nav_active",
+      "args": "'active'",
+      "plugin": "nav",
+      "desc": {
+        "zh": "按需插件：当前请求路径前缀命中时输出标记（默认 active），参数为「命中值[,URI 表达式]」。",
+        "en": "On-demand plugin: outputs a marker (default active) when the current request path matches by prefix; accepts a hit value and optional URI expression."
+      },
+      "sample": "{\"/about\"|nav_active}"
+    },
+    {
+      "name": "query_merge",
+      "args": "[\"p\"=>2]",
+      "plugin": "nav",
+      "desc": {
+        "zh": "按需插件：合并 query 参数（同键覆盖），参数为并入的参数数组表达式。",
+        "en": "On-demand plugin: merges query parameters (later keys win) from an array expression."
+      },
+      "sample": "{\"a=1\"|query_merge:[\"p\"=>2]}"
+    }
+  ],
+  "isTypes": [
+    {
+      "type": "empty",
+      "php": "empty($var)",
+      "desc": {
+        "zh": "值为空：PHP empty() 语义（未定义、空串、0、空数组、null 等）。",
+        "en": "Value is empty per PHP empty(): undefined, empty string, 0, empty array, null and so on."
+      }
+    },
+    {
+      "type": "null",
+      "php": "$var === null",
+      "desc": {
+        "zh": "严格等于 null（===）；0、空串与 false 不算 null。",
+        "en": "Strictly null (===); 0, empty string and false do not count."
+      }
+    },
+    {
+      "type": "array",
+      "php": "is_array($var)",
+      "desc": {
+        "zh": "是数组。",
+        "en": "Value is an array."
+      }
+    },
+    {
+      "type": "object",
+      "php": "is_object($var)",
+      "desc": {
+        "zh": "是对象。",
+        "en": "Value is an object."
+      }
+    },
+    {
+      "type": "int",
+      "php": "is_int($var)",
+      "desc": {
+        "zh": "是整数。",
+        "en": "Value is an integer."
+      }
+    },
+    {
+      "type": "string",
+      "php": "is_string($var)",
+      "desc": {
+        "zh": "是字符串。",
+        "en": "Value is a string."
+      }
+    },
+    {
+      "type": "bool",
+      "php": "is_bool($var)",
+      "desc": {
+        "zh": "是布尔值。",
+        "en": "Value is a boolean."
+      }
+    },
+    {
+      "type": "float",
+      "php": "is_float($var)",
+      "desc": {
+        "zh": "是浮点数。",
+        "en": "Value is a float."
+      }
+    },
+    {
+      "type": "numeric",
+      "php": "is_numeric($var)",
+      "desc": {
+        "zh": "是数字或数字字符串（如 \"12.5\"）。",
+        "en": "Value is a number or a numeric string such as \"12.5\"."
+      }
+    },
+    {
+      "type": "callable",
+      "php": "is_callable($var)",
+      "desc": {
+        "zh": "可调用：函数名、闭包或可调用数组。",
+        "en": "Value is callable: a function name, closure or callable array."
+      }
+    },
+    {
+      "type": "scalar",
+      "php": "is_scalar($var)",
+      "desc": {
+        "zh": "是标量：int/float/string/bool 之一。",
+        "en": "Value is a scalar: int, float, string or bool."
+      }
+    }
+  ]
+}
