@@ -18,12 +18,17 @@ class ZpteLsp_DefinitionProvider
     /** @var string 模板根目录（tplDir） */
     private $tplDir;
 
+    /** @var ZpteLsp_LanguageData 语言数据（定界符动态读取） */
+    private $data;
+
     /**
      * @param string $tplDir 模板根目录
+     * @param ZpteLsp_LanguageData $data 语言数据
      */
-    public function __construct($tplDir)
+    public function __construct($tplDir, $data)
     {
         $this->tplDir = rtrim((string)$tplDir, "/\\");
+        $this->data = $data;
     }
 
     /**
@@ -41,20 +46,24 @@ class ZpteLsp_DefinitionProvider
         $text = $doc->getText();
         $offset = $doc->positionToOffset($position);
 
-        // 定位光标所在的逻辑标签（向前找 <!--{，向后找 }-->）
-        $tagOpen = strrpos(substr($text, 0, $offset), '<!--{');
+        // 定位光标所在的逻辑标签（按配置定界符：向前找左定界符，向后找右定界符）
+        $logicLeft = $this->data->getLogicLeft();
+        $logicRight = $this->data->getLogicRight();
+        $llLen = strlen($logicLeft);
+        $lrLen = strlen($logicRight);
+        $tagOpen = strrpos(substr($text, 0, $offset), $logicLeft);
         if ($tagOpen === false) {
             return null;
         }
-        $tagClose = strpos($text, '}-->', $tagOpen + 5);
+        $tagClose = strpos($text, $logicRight, $tagOpen + $llLen);
         if ($tagClose === false) {
             return null;
         }
         // 光标必须落在标签跨度之内（否则属于标签后的普通文本）
-        if ($offset > $tagClose + 4 || $offset < $tagOpen) {
+        if ($offset > $tagClose + $lrLen || $offset < $tagOpen) {
             return null;
         }
-        $body = substr($text, $tagOpen + 5, $tagClose - ($tagOpen + 5));
+        $body = substr($text, $tagOpen + $llLen, $tagClose - ($tagOpen + $llLen));
         // 空白控制修饰符
         if (isset($body[0]) && $body[0] === '-') {
             $body = substr($body, 1);

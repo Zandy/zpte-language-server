@@ -2,6 +2,47 @@
 
 本项目的版本号独立于 php-template-engine 与 zpte-vscode 演进。
 
+## 0.2.0 — 2026-12-01
+
+两个增强，为 VSCode 扩展 LSP client 迁移铺路（业界对齐：引擎 v1.14.0 起
+定界符任意可配置；语义着色成为全 IDE 共享能力）。
+
+### 新增
+
+- **定界符 configuration 贯通**：initialize 的 `initializationOptions.zpte.delimiters`
+  （logicLeft/logicRight/varLeft/varRight，全部可选，缺省引擎默认值）。
+  编译期校验：空串 / 含 NUL 或换行的值拒绝并回退默认（对齐引擎常量守卫
+  语义）。贯通点：
+  - LanguageData::getContext（补全/悬停的光标上下文判定）改用配置定界符；
+  - StructureScanner 重写为定界符感知的完整文档扫描（对齐 zpte-vscode
+    scanner.js：分离/同位/包含三种形态消歧、输出形态守卫），折叠与大纲
+    同源；扫描时动态读取配置，initialize 覆盖后即时生效；
+  - DefinitionProvider 标签定位改用配置定界符（preg 场景外均为字符串查找，
+    无需转义；定界符含正则元字符亦安全）；
+  - **边界**：诊断不受影响——引擎 `validateDetailed()` 始终用自身
+    `ZANDY_TEMPLATE_DELIMITER_*` 常量，诊断结果反映引擎真实配置。
+- **textDocument/semanticTokens/full**：capabilities 声明 `semanticTokensProvider`
+  （legend + full:true，range 省略）。图例与 zpte-vscode TOKEN_TYPES 严格
+  一致：`directive / directiveClose / output / filter / string / comment-literal`，
+  tokenModifiers 为空。产出语义（与 client 侧 TextMate 叠加，未被覆盖区域
+  保留 TextMate 配色）：
+  - 模板注释整体 → comment-literal；
+  - 指令名（含闭合 /if）→ directive / directiveClose，参数区引号字符串 → string；
+  - 输出体按引号感知的顶层 `|` 分段：值段 → output、过滤器名 → filter、
+    段内字符串 → string；
+  - literal 保护区内容不产 token（透传；literal 开/闭标签本身正常着色）；
+  - delta 编码：候选区间先收集后按偏移排序，按行拆分（多行 token 拆成每行
+    一条，UTF-16 列），（行,列）排序编码，同线重叠条目丢弃（增量非负）。
+
+### 测试
+
+- e2e 由 48 断言扩展到 61 断言：semanticTokensProvider 能力断言；默认组合
+  语义 token（总数 + 全部行/列/长度/类型精确匹配 + literal 透传 + delta
+  解码回绝对偏移）；独立第二 server 实例跑自定义定界符 `[% %]` + `{$ $}`
+  （补全 / 悬停 / semanticTokens 全链路断言 + 定界符配置生效日志）；既有
+  48 断言全部保持通过（回归）。
+- 本机 PHP 8.6 与 docker php:5.6-cli 双端 e2e 全过；check-data.mjs 全绿。
+
 ## 0.1.0 — 2026-12-01
 
 首个版本：ZPTE 模板语言的统一 Language Server（E10，v1.15.0 IDE 工具链的

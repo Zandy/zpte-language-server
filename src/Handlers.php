@@ -30,6 +30,8 @@ class ZpteLsp_Handlers
     private $hover;
     /** @var ZpteLsp_DefinitionProvider|null */
     private $definition;
+    /** @var ZpteLsp_SemanticTokensProvider|null */
+    private $semanticTokens;
 
     /** @var string 模板根目录（definition 用） */
     private $tplDir = '';
@@ -51,6 +53,7 @@ class ZpteLsp_Handlers
             $this->scanner = new ZpteLsp_StructureScanner($this->data);
             $this->completion = new ZpteLsp_CompletionProvider($this->data);
             $this->hover = new ZpteLsp_HoverProvider($this->data);
+            $this->semanticTokens = new ZpteLsp_SemanticTokensProvider($this->data, $this->scanner);
         } catch (RuntimeException $e) {
             $this->data = null;
             // 数据文件异常：能力降级，服务保持可用（诊断仍可由引擎承担）
@@ -91,29 +94,46 @@ class ZpteLsp_Handlers
         if (isset($zpteOptions['enginePath']) && is_string($zpteOptions['enginePath']) && trim($zpteOptions['enginePath']) !== '') {
             $enginePath = trim($zpteOptions['enginePath']);
         }
+        // 定界符配置（全部可选；空串/含 NUL 或换行的值拒绝并回退引擎默认）。
+        // 边界：仅影响 LSP 自身的结构扫描 / 补全 / 悬停 / 语义着色判定；
+        // 诊断始终走引擎自身常量（Template.php 顶部可预定义），结果反映引擎真实配置。
+        if ($this->data !== null && isset($zpteOptions['delimiters']) && is_array($zpteOptions['delimiters'])) {
+            $this->data->applyDelimiters($zpteOptions['delimiters']);
+            $this->log('定界符配置生效：logic ' . $this->data->getLogicLeft() . ' … ' . $this->data->getLogicRight()
+                . '，var ' . $this->data->getVarLeft() . ' … ' . $this->data->getVarRight());
+        }
         $this->bridge = new ZpteLsp_EngineBridge($enginePath, array($this, 'log'));
-        $this->definition = new ZpteLsp_DefinitionProvider($this->tplDir);
+        $this->definition = new ZpteLsp_DefinitionProvider($this->tplDir, $this->data);
         $this->initialized = true;
 
-        return array(
-            'capabilities' => array(
-                // 文档同步：open/close + 增量（change:2，整文替换亦兼容）
-                'textDocumentSync' => array(
-                    'openClose' => true,
-                    'change' => 2,
-                ),
-                'completionProvider' => array(
-                    'triggerCharacters' => $this->data !== null ? $this->data->getTriggerCharacters() : array('{', '|', ' ', '/', '-'),
-                    'resolveProvider' => false,
-                ),
-                'hoverProvider' => true,
-                'definitionProvider' => true,
-                'documentSymbolProvider' => true,
-                'foldingRangeProvider' => true,
+        $capabilities = array(
+            // 文档同步：open/close + 增量（change:2，整文替换亦兼容）
+            'textDocumentSync' => array(
+                'openClose' => true,
+                'change' => 2,
             ),
+            'completionProvider' => array(
+                'triggerCharacters' => $this->data !== null ? $this->data->getTriggerCharacters() : array('{', '|', ' ', '/', '-'),
+                'resolveProvider' => false,
+            ),
+            'hoverProvider' => true,
+            'definitionProvider' => true,
+            'documentSymbolProvider' => true,
+            'foldingRangeProvider' => true,
+            // 语义着色（full 请求；与 client 侧 TextMate 叠加）
+            'semanticTokensProvider' => array(
+                'legend' => $this->semanticTokens !== null
+                    ? $this->semanticTokens->legend()
+                    : array('tokenTypes' => array(), 'tokenModifiers' => array()),
+                'full' => true,
+            ),
+        );
+
+        return array(
+            'capabilities' => $capabilities,
             'serverInfo' => array(
                 'name' => 'zpte-language-server',
-                'version' => '0.1.0',
+                'version' => '0.2.0',
             ),
         );
     }
@@ -253,6 +273,20 @@ class ZpteLsp_Handlers
         }
         $label = $this->uriFileName($doc->getUri());
         return $this->scanner->documentSymbols($doc, $label);
+    }
+
+    /**
+     * textDocument/semanticTokens/full
+     * @param array $params
+     * @return array|null {data:int[]}
+     */
+    public function semanticTokensFull($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->semanticTokens === null) {
+            return null;
+        }
+        return $this->semanticTokens->tokensFor($doc);
     }
 
     /**

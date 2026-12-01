@@ -14,7 +14,7 @@
 class ZpteLsp_Server
 {
     const SERVER_NAME = 'zpte-language-server';
-    const SERVER_VERSION = '0.1.0';
+    const SERVER_VERSION = '0.2.0';
 
     /** @var ZpteLsp_Handlers */
     private $handlers;
@@ -179,6 +179,9 @@ class ZpteLsp_Server
                     return;
                 case 'textDocument/documentSymbol':
                     $this->sendResponse($id, $this->handlers->documentSymbol($params));
+                    return;
+                case 'textDocument/semanticTokens/full':
+                    $this->sendResponse($id, $this->handlers->semanticTokensFull($params));
                     return;
                 default:
                     $this->sendError($id, -32601, '方法未实现：' . $method);
