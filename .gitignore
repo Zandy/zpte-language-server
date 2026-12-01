@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+
+# 测试与临时产物
+zpte-lsp-e2e-stderr-*.log
+*.log
+
+# 编辑器
+.idea/
+.vscode/
+*.swp
