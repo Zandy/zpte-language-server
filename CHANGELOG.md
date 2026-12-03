@@ -2,6 +2,15 @@
 
 本项目的版本号独立于 php-template-engine 与 zpte-vscode 演进。
 
+## 0.3.0 — 2026-12-03
+
+- data/zpte.json：trans 指令条目更新——args 补 locale/two/few/many，
+  desc 升级为 CLDR 基数类别六档语义（对齐引擎 ICU 完整复数），
+  sample 换 locale 形态
+- 说明：结构诊断走 EngineBridge 直连真引擎 validateDetailed——
+  引擎 v1.17 的诊断变化（融合/修复）自动对齐，LS 侧无需同步；
+  StructureScanner 仅服务文档大纲符号，非诊断路径
+
 ## 0.2.0 — 2026-12-01
 
 两个增强，为 VSCode 扩展 LSP client 迁移铺路（业界对齐：引擎 v1.14.0 起
