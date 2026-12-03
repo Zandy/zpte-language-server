@@ -3,9 +3,18 @@
   "languageId": "zpte",
   "version": "0.3.0",
   "delimiters": {
-    "logic": ["<!--{", "}-->"],
-    "output": ["{", "}"],
-    "comment": ["<!--{*", "*}-->"]
+    "logic": [
+      "<!--{",
+      "}-->"
+    ],
+    "output": [
+      "{",
+      "}"
+    ],
+    "comment": [
+      "<!--{*",
+      "*}-->"
+    ]
   },
   "directives": [
     {
@@ -382,15 +391,15 @@
     },
     {
       "name": "trans",
-      "syntax": "<!--{trans key=\"apples\" count=\"$n\"}-->",
-      "args": "key=\"…\" count=\"$expr\" zero=\"…\" one=\"…\" other=\"…\"",
+      "syntax": "<!--{trans key=\"apples\" locale=\"ru\" count=\"$n\" one=\"…\" few=\"…\" many=\"…\" other=\"…\"}-->",
+      "args": "key=\"…\" count=\"$expr\" locale=\"…\" zero=\"…\" one=\"…\" two=\"…\" few=\"…\" many=\"…\" other=\"…\"",
       "block": false,
       "plugin": null,
       "desc": {
-        "zh": "i18n 复数化输出：优先查语言包键并替换 %d 占位，未命中回退 zero/one/other 三形态。",
-        "en": "i18n pluralization: looks up the language-pack key and substitutes %d, falling back to the zero/one/other forms."
+        "zh": "i18n 复数化输出：优先查语言包键并替换 %d 占位。带 locale 属性时按 CLDR 基数类别（zero/one/two/few/many/other 六档）选形——俄语四档、阿拉伯语六档、法系 one 含 0；类别变体缺失回退 other。不带 locale 保持传统三档。",
+        "en": "i18n pluralization: looks up the language-pack key and substitutes %d. With the locale attribute, selects by CLDR cardinal category (zero/one/two/few/many/other) — Russian 4 forms, Arabic 6, French one includes 0; missing category variants fall back to other. Without locale, the classic zero/one/other three forms apply."
       },
-      "sample": "<!--{trans key=\"apples\" count=\"$n\" zero=\"无苹果\" one=\"1 apple\" other=\"%d apples\"}-->"
+      "sample": "<!--{trans key=\"apples\" locale=\"ru\" count=\"$n\" one=\"1 статья\" few=\"2-4 статьи\" many=\"5+ статей\" other=\"%d статей\"}-->"
     },
     {
       "name": "extends",
