@@ -14,7 +14,7 @@
 class ZpteLsp_Server
 {
     const SERVER_NAME = 'zpte-language-server';
-    const SERVER_VERSION = '0.3.1';
+    const SERVER_VERSION = '0.4.0';
 
     /** @var ZpteLsp_Handlers */
     private $handlers;
@@ -182,6 +182,33 @@ class ZpteLsp_Server
                     return;
                 case 'textDocument/semanticTokens/full':
                     $this->sendResponse($id, $this->handlers->semanticTokensFull($params));
+                    return;
+                case 'textDocument/documentLink':
+                    $this->sendResponse($id, $this->handlers->documentLink($params));
+                    return;
+                case 'textDocument/documentHighlight':
+                    $this->sendResponse($id, $this->handlers->documentHighlight($params));
+                    return;
+                case 'workspace/symbol':
+                    $this->sendResponse($id, $this->handlers->workspaceSymbol($params));
+                    return;
+                case 'textDocument/signatureHelp':
+                    $this->sendResponse($id, $this->handlers->signatureHelp($params));
+                    return;
+                case 'textDocument/inlayHint':
+                    $this->sendResponse($id, $this->handlers->inlayHint($params));
+                    return;
+                case 'textDocument/codeAction':
+                    $this->sendResponse($id, $this->handlers->codeAction($params));
+                    return;
+                case 'textDocument/formatting':
+                    $this->sendResponse($id, $this->handlers->formatting($params));
+                    return;
+                case 'textDocument/rename':
+                    $this->sendResponse($id, $this->handlers->rename($params));
+                    return;
+                case 'textDocument/prepareRename':
+                    $this->sendResponse($id, $this->handlers->prepareRename($params));
                     return;
                 default:
                     $this->sendError($id, -32601, '方法未实现：' . $method);

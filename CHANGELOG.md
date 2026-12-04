@@ -1,5 +1,22 @@
 # 更新日志（zpte-language-server）
 
+## 0.4.0 — 2026-12-05
+
+- 新增 8 个 LSP 能力（全部零引擎行为变化，纯 server 侧）：
+  - `textDocument/documentLink`：include/include_once/template/extends 路径
+    可点击（tplDir + 自动补 .htm + 越界防护，与 definition 同一解析实现）；
+  - `textDocument/documentHighlight`：块指令同族高亮（开/闭/分支标记）；
+  - `textDocument/codeAction`（quickfix）：未闭合块末尾补闭合、
+    多余闭合标签删除（独占一行连行删）；
+  - `textDocument/formatting`：保守的块结构缩进（指令行按深度重排，
+    非指令行/literal/保护区不动），LSP 与 CLI 共用语义；
+  - `textDocument/rename` + `prepareRename`：block 名沿继承链改名
+    （祖先 + 同链后代），宏名全 tplDir 改名；
+  - `workspace/symbol`：tplDir 模板 / block / 宏大纲（query 过滤，上限 500）；
+  - `textDocument/signatureHelp`：过滤器签名（前缀命中）+ 指令签名（syntax）；
+  - `textDocument/inlayHint`：include 路径自动补 .htm 的解析结果提示。
+- e2e：新增 8 组用例（74 项断言全过）。
+
 本项目的版本号独立于 php-template-engine 与 zpte-vscode 演进。
 
 ## 0.3.1 — 2026-12-04

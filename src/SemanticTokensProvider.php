@@ -86,7 +86,7 @@ class ZpteLsp_SemanticTokensProvider
 
         // 2) 逻辑标签：指令名着 directive / directiveClose；参数区字符串着 string
         foreach ($scan['tags'] as $tag) {
-            if (self::insideRegions($tag['start'], $regions)) {
+            if (self::offsetInRegions($tag['start'], $regions)) {
                 continue; // literal 内容（含其中的标签）不产 token
             }
             $spans[] = array(
@@ -113,7 +113,7 @@ class ZpteLsp_SemanticTokensProvider
 
         // 3) 输出：literal 保护区内的输出不产 token（内容原样输出）
         foreach ($scan['outputs'] as $output) {
-            if (self::insideRegions($output['start'], $regions)) {
+            if (self::offsetInRegions($output['start'], $regions)) {
                 continue;
             }
             $this->addOutputBody($spans, $text, $output);
@@ -409,7 +409,7 @@ class ZpteLsp_SemanticTokensProvider
      * @param array $regions 区间列表
      * @return bool
      */
-    private static function insideRegions($offset, $regions)
+    public static function offsetInRegions($offset, $regions)
     {
         foreach ($regions as $region) {
             if ($offset >= $region['start'] && $offset < $region['end']) {

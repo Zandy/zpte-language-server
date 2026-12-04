@@ -105,7 +105,7 @@ class ZpteLsp_DefinitionProvider
      * @param string $relativePath 相对路径
      * @return string|null 目标文件绝对路径（不存在返回 null）
      */
-    private function resolvePath($relativePath)
+    public function resolvePath($relativePath)
     {
         // 禁止绝对路径与越出 tplDir 的相对路径（与引擎路径安全语义保持一致）
         if ($relativePath === '' || $relativePath[0] === '/' || $relativePath[0] === '\\'
@@ -136,7 +136,7 @@ class ZpteLsp_DefinitionProvider
      * @param string $path 绝对路径
      * @return string
      */
-    private function pathToUri($path)
+    public function pathToUri($path)
     {
         $path = str_replace('\\', '/', $path);
         // URI 百分号编码（保留常见安全字符）
