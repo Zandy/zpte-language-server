@@ -471,11 +471,11 @@ check('textDocumentSync：openClose + 增量(2)', isset($caps['textDocumentSync'
     && isset($caps['textDocumentSync']['change']) && $caps['textDocumentSync']['change'] === 2);
 check('serverInfo.name = zpte-language-server', isset($initResp['result']['serverInfo']['name'])
     && $initResp['result']['serverInfo']['name'] === 'zpte-language-server');
-check('serverInfo.version = 0.2.0', isset($initResp['result']['serverInfo']['version'])
-    && $initResp['result']['serverInfo']['version'] === '0.2.0');
+check('serverInfo.version = 0.3.1', isset($initResp['result']['serverInfo']['version'])
+    && $initResp['result']['serverInfo']['version'] === '0.3.1');
 check('semanticTokensProvider：图例（与 zpte-vscode TOKEN_TYPES 一致）+ full 声明',
     isset($caps['semanticTokensProvider']['legend']['tokenTypes'])
-    && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal')
+    && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal', 'keyword')
     && isset($caps['semanticTokensProvider']['legend']['tokenModifiers'])
     && $caps['semanticTokensProvider']['legend']['tokenModifiers'] === array()
     && $caps['semanticTokensProvider']['full'] === true
@@ -837,7 +837,9 @@ $semTpl = "<!--{if \$flag}-->A<!--{/if}-->\n"
     . "{\$name|escape}\n"
     . "<!--{literal}-->raw {\$v} text<!--{/literal}-->\n"
     . "<!--{* 注释 *}-->\n"
-    . "<!--{trans key=\"apples\"}-->\n";
+    . "<!--{trans key=\"apples\"}-->\n"
+    . "<!--{loop \$rows as \$row}-->X<!--{/loop}-->\n"
+    . "<!--{template child.htm with=[\"k\"=>\"v\"] only}-->\n";
 $client->send(didOpen($docS, $semTpl));
 $client->drainDiagnostics($docS);
 $client->send(array(
@@ -852,7 +854,7 @@ check('semanticTokens 返回五元组扁平数组（data 长度 = token 数 × 5
 $deltaOk = true;
 $decoded = decodeSemanticTokens($semData, $deltaOk);
 check('delta 编码合法（全部增量非负，可无损解码回绝对偏移）', $deltaOk && count($decoded) > 0);
-// 期望 token（图例下标：0=directive 1=directiveClose 2=output 3=filter 4=string 5=comment-literal）
+// 期望 token（图例下标：0=directive 1=directiveClose 2=output 3=filter 4=string 5=comment-literal 6=keyword）
 $expectedTokens = array(
     array('line' => 0, 'char' => 5, 'len' => 2, 'type' => 0),  // if
     array('line' => 0, 'char' => 23, 'len' => 3, 'type' => 1), // /if
@@ -863,6 +865,13 @@ $expectedTokens = array(
     array('line' => 3, 'char' => 0, 'len' => 15, 'type' => 5), // <!--{* 注释 *}-->（UTF-16 计 15）
     array('line' => 4, 'char' => 5, 'len' => 5, 'type' => 0),  // trans
     array('line' => 4, 'char' => 15, 'len' => 8, 'type' => 4), // "apples"（key= 之后）
+    array('line' => 5, 'char' => 5, 'len' => 4, 'type' => 0),   // loop
+    array('line' => 5, 'char' => 16, 'len' => 2, 'type' => 6),  // as（keyword）
+    array('line' => 5, 'char' => 33, 'len' => 5, 'type' => 1),  // /loop
+    array('line' => 6, 'char' => 5, 'len' => 8, 'type' => 0),   // template
+    array('line' => 6, 'char' => 24, 'len' => 4, 'type' => 6),  // with（keyword）
+    array('line' => 6, 'char' => 30, 'len' => 3, 'type' => 4),  // "k"
+    array('line' => 6, 'char' => 35, 'len' => 3, 'type' => 4),  // "v"
 );
 check('token 总数与全部（行,列,长度,类型）精确匹配', $decoded === $expectedTokens,
     '解码结果：' . json_encode($decoded) . "\n    期望：" . json_encode($expectedTokens));
@@ -874,7 +883,7 @@ foreach ($decoded as $t) {
     }
 }
 check('literal 保护区内容不产 token（{$v} 透传），开/闭标签仍着色', $literalContentTokens === 0
-    && count($decoded) === 9,
+    && count($decoded) === 16,
     json_encode(array_filter($decoded, function ($t) { return $t['line'] === 2; })));
 
 /* ------------------------------ 11. shutdown → exit ------------------------------ */

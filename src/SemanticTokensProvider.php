@@ -31,6 +31,7 @@ class ZpteLsp_SemanticTokensProvider
         'filter',
         'string',
         'comment-literal',
+        'keyword',
     );
 
     /** @var array 引号字符串正则（含转义，覆盖单双引号；字节偏移捕获） */
@@ -93,7 +94,21 @@ class ZpteLsp_SemanticTokensProvider
                 'end' => $tag['nameEnd'],
                 'type' => $tag['isClose'] ? 'directiveClose' : 'directive',
             );
-            $this->addStrings($spans, $text, $tag['nameEnd'], $tag['end'] - $logicRightLen);
+            $argsEnd = $tag['end'] - $logicRightLen;
+            $this->addStrings($spans, $text, $tag['nameEnd'], $argsEnd);
+            // 指令参数内的结构性关键字（as/with）→ 标准 keyword token：
+            // 与 TextMate 兜底同色；仅限语义明确的位置，避免把属性/函数名误判
+            $name = ltrim($tag['name'], '/');
+            $words = array();
+            if (in_array($name, array('loop', 'foreach', 'custom-loop'), true)) {
+                $words[] = 'as';
+            }
+            if ($name === 'template') {
+                $words[] = 'with';
+            }
+            if (!empty($words)) {
+                $this->addKeywords($spans, $text, $tag['nameEnd'], $argsEnd, $words);
+            }
         }
 
         // 3) 输出：literal 保护区内的输出不产 token（内容原样输出）
@@ -245,6 +260,47 @@ class ZpteLsp_SemanticTokensProvider
                     'end' => $from + $match[1] + strlen($match[0]),
                     'type' => 'string',
                 );
+            }
+        }
+    }
+
+    /**
+     * 把指令参数内的关键字加入候选（仅匹配整词，且跳过引号字符串）
+     *
+     * @param array $spans 候选区间列表（引用追加）
+     * @param string $text 文档全文
+     * @param int $from 区间起始偏移
+     * @param int $to 区间结束偏移
+     * @param array $words 关键字列表（如 as / with）
+     * @return void
+     */
+    private function addKeywords(&$spans, $text, $from, $to, $words)
+    {
+        if ($to <= $from || empty($words)) {
+            return;
+        }
+        $region = substr($text, $from, $to - $from);
+        $holes = array();
+        if (preg_match_all(self::$stringPattern, $region, $matches, PREG_OFFSET_CAPTURE)) {
+            foreach ($matches[0] as $match) {
+                $holes[] = array($match[1], $match[1] + strlen($match[0]));
+            }
+        }
+        $pattern = '/\b(?:' . implode('|', $words) . ')\b/';
+        if (preg_match_all($pattern, $region, $matches, PREG_OFFSET_CAPTURE)) {
+            foreach ($matches[0] as $match) {
+                $start = $match[1];
+                $end = $start + strlen($match[0]);
+                $inside = false;
+                foreach ($holes as $hole) {
+                    if ($start >= $hole[0] && $start < $hole[1]) {
+                        $inside = true;
+                        break;
+                    }
+                }
+                if (!$inside) {
+                    $spans[] = array('start' => $from + $start, 'end' => $from + $end, 'type' => 'keyword');
+                }
             }
         }
     }
