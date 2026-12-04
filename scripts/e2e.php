@@ -18,6 +18,9 @@
  *   8. definition 真实文件跳转（tplDir 相对路径 + 自动补 .htm）；
  *   9. foldingRange（region + comment）与 documentSymbol（层级大纲）；
  *  10. 未知方法回 -32601；$/cancelRequest 不回包；
+ *  12–19. documentLink / documentHighlight / signatureHelp / inlayHint /
+ *         codeAction（补闭合·删多余）/ formatting / rename+prepareRename /
+ *         workspace/symbol；
  *  11. shutdown → exit 退出码 0；STDERR 中文日志。
  *
  * 用法：
@@ -471,8 +474,8 @@ check('textDocumentSync：openClose + 增量(2)', isset($caps['textDocumentSync'
     && isset($caps['textDocumentSync']['change']) && $caps['textDocumentSync']['change'] === 2);
 check('serverInfo.name = zpte-language-server', isset($initResp['result']['serverInfo']['name'])
     && $initResp['result']['serverInfo']['name'] === 'zpte-language-server');
-check('serverInfo.version = 0.3.1', isset($initResp['result']['serverInfo']['version'])
-    && $initResp['result']['serverInfo']['version'] === '0.3.1');
+check('serverInfo.version = 0.4.0', isset($initResp['result']['serverInfo']['version'])
+    && $initResp['result']['serverInfo']['version'] === '0.4.0');
 check('semanticTokensProvider：图例（与 zpte-vscode TOKEN_TYPES 一致）+ full 声明',
     isset($caps['semanticTokensProvider']['legend']['tokenTypes'])
     && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal', 'keyword')
@@ -885,6 +888,272 @@ foreach ($decoded as $t) {
 check('literal 保护区内容不产 token（{$v} 透传），开/闭标签仍着色', $literalContentTokens === 0
     && count($decoded) === 16,
     json_encode(array_filter($decoded, function ($t) { return $t['line'] === 2; })));
+
+/* ------------------------------ 12. documentLink ------------------------------ */
+
+echo "\n[12] textDocument/documentLink（include 路径可点击）\n";
+file_put_contents($tmpDir . '/nav.htm', '<nav>导航</nav>');
+$docL = docUri($tmpDir, 'links.htm');
+$client->send(didOpen($docL, "<!--{include nav.htm}-->\n<!--{include missing.htm}-->"));
+$client->drainDiagnostics($docL);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 50, 'method' => 'textDocument/documentLink',
+    'params' => array('textDocument' => array('uri' => $docL)),
+));
+$resp = $client->waitResponse(50);
+$links = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('documentLink 只产可解析路径（missing.htm 无链接）', count($links) === 1,
+    json_encode($links, JSON_UNESCAPED_UNICODE));
+if (count($links) === 1) {
+    $link = $links[0];
+    check('链接 target 指向 nav.htm（file URI）', substr($link['target'], -7) === 'nav.htm',
+        $link['target']);
+    check('链接 range 覆盖路径参数（13 → 20）', $link['range']['start']['character'] === 13
+        && $link['range']['end']['character'] === 20,
+        json_encode($link['range']));
+}
+
+/* ------------------------------ 13. documentHighlight ------------------------------ */
+
+echo "\n[13] textDocument/documentHighlight（块指令同族高亮）\n";
+$docH = docUri($tmpDir, 'hl.htm');
+$hlTpl = "<!--{if \$a}-->A<!--{else}-->B<!--{/if}-->";
+$client->send(didOpen($docH, $hlTpl));
+$client->drainDiagnostics($docH);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 51, 'method' => 'textDocument/documentHighlight',
+    'params' => array(
+        'textDocument' => array('uri' => $docH),
+        'position' => array('line' => 0, 'character' => 21), // else 分支标记上
+    ),
+));
+$resp = $client->waitResponse(51);
+$hl = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$hlChars = array();
+foreach ($hl as $h) {
+    $hlChars[] = $h['range']['start']['character'];
+}
+check('else 上高亮 3 处（if / else / /if 名字跨度）', count($hl) === 3
+    && $hlChars === array(5, 20, 34), json_encode($hl));
+
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 51, 'method' => 'textDocument/documentHighlight',
+    'params' => array(
+        'textDocument' => array('uri' => $docH),
+        'position' => array('line' => 0, 'character' => 14), // 文本 A 上
+    ),
+));
+$resp = $client->waitResponse(51);
+check('普通文本上无高亮（null）', $resp !== null && $resp['result'] === null,
+    json_encode($resp, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 14. signatureHelp ------------------------------ */
+
+echo "\n[14] textDocument/signatureHelp（过滤器 / 指令签名）\n";
+$docSig = docUri($tmpDir, 'sig.htm');
+$sigTpl = "{\$name|truncate:50}\n<!--{if \$a}-->X<!--{/if}-->";
+$client->send(didOpen($docSig, $sigTpl));
+$client->drainDiagnostics($docSig);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 52, 'method' => 'textDocument/signatureHelp',
+    'params' => array(
+        'textDocument' => array('uri' => $docSig),
+        'position' => array('line' => 0, 'character' => 12), // truncate 中间
+    ),
+));
+$resp = $client->waitResponse(52);
+$sig = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('过滤器签名命中 truncate（label 含默认参数）', isset($sig['signatures'][0]['label'])
+    && strpos($sig['signatures'][0]['label'], '|truncate:50') !== false
+    && $sig['activeSignature'] === 0,
+    json_encode($sig, JSON_UNESCAPED_UNICODE));
+
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 52, 'method' => 'textDocument/signatureHelp',
+    'params' => array(
+        'textDocument' => array('uri' => $docSig),
+        'position' => array('line' => 1, 'character' => 8), // if 指令名上
+    ),
+));
+$resp = $client->waitResponse(52);
+$sig = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('指令签名命中（label 为 syntax 或 name+args）', isset($sig['signatures'][0]['label'])
+    && strpos($sig['signatures'][0]['label'], 'if') !== false,
+    json_encode($sig, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 15. inlayHint ------------------------------ */
+
+echo "\n[15] textDocument/inlayHint（include 自动补 .htm 提示）\n";
+file_put_contents($tmpDir . '/page.htm', '<p>page</p>');
+$docI = docUri($tmpDir, 'inlay.htm');
+$client->send(didOpen($docI, "<!--{include page}-->"));
+$client->drainDiagnostics($docI);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 53, 'method' => 'textDocument/inlayHint',
+    'params' => array('textDocument' => array('uri' => $docI)),
+));
+$resp = $client->waitResponse(53);
+$hints = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('自动补 .htm 产出 inlay 提示（→ page.htm，标签行尾）', count($hints) === 1
+    && strpos($hints[0]['label'], 'page.htm') !== false
+    && $hints[0]['position']['line'] === 0
+    && $hints[0]['position']['character'] === 21,
+    json_encode($hints, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 16. codeAction ------------------------------ */
+
+echo "\n[16] textDocument/codeAction（补闭合 / 删多余闭合）\n";
+$docK = docUri($tmpDir, 'ca-open.htm');
+$client->send(didOpen($docK, "<!--{if \$a}-->x"));
+$notif = $client->drainDiagnostics($docK);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 54, 'method' => 'textDocument/codeAction',
+    'params' => array(
+        'textDocument' => array('uri' => $docK),
+        'range' => array('start' => array('line' => 0, 'character' => 0), 'end' => array('line' => 0, 'character' => 1)),
+        'context' => array('diagnostics' => ($notif !== null && isset($notif['params']['diagnostics'])) ? $notif['params']['diagnostics'] : array()),
+    ),
+));
+$resp = $client->waitResponse(54);
+$actions = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$fix = null;
+foreach ($actions as $act) {
+    if (strpos($act['title'], '补闭合') !== false) {
+        $fix = $act;
+    }
+}
+check('未闭合 if 提供补闭合 quickfix', $fix !== null
+    && $fix['kind'] === 'quickfix'
+    && isset($fix['edit']['changes'][$docK][0]['newText'])
+    && $fix['edit']['changes'][$docK][0]['newText'] === "\n<!--{/if}-->",
+    json_encode($actions, JSON_UNESCAPED_UNICODE));
+
+$docK2 = docUri($tmpDir, 'ca-stray.htm');
+$strayTpl = "<!--{if \$a}-->x<!--{/if}-->\n<!--{/loop}-->y";
+$client->send(didOpen($docK2, $strayTpl));
+$client->drainDiagnostics($docK2);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 55, 'method' => 'textDocument/codeAction',
+    'params' => array(
+        'textDocument' => array('uri' => $docK2),
+        'range' => array('start' => array('line' => 1, 'character' => 0), 'end' => array('line' => 1, 'character' => 1)),
+        'context' => array('diagnostics' => array()),
+    ),
+));
+$resp = $client->waitResponse(55);
+$actions = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$del = null;
+foreach ($actions as $act) {
+    if (strpos($act['title'], '删除多余') !== false) {
+        $del = $act;
+    }
+}
+check('多余闭合提供删除 quickfix（仅删标签跨度，保留行尾文本）', $del !== null
+    && isset($del['edit']['changes'][$docK2][0]['range']['start']['line'])
+    && $del['edit']['changes'][$docK2][0]['range']['start']['line'] === 1
+    && $del['edit']['changes'][$docK2][0]['range']['start']['character'] === 0
+    && $del['edit']['changes'][$docK2][0]['range']['end']['character'] === strlen('<!--{/loop}-->')
+    && $del['edit']['changes'][$docK2][0]['newText'] === '',
+    json_encode($actions, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 17. formatting ------------------------------ */
+
+echo "\n[17] textDocument/formatting（保守块缩进）\n";
+$docF = docUri($tmpDir, 'fmt.htm');
+$fmtBefore = "<!--{if \$a}-->\n<p>x</p>\n    <!--{if \$b}-->N<!--{/if}-->\n<!--{else}-->\n        <!--{/if}-->";
+$client->send(didOpen($docF, $fmtBefore));
+$client->drainDiagnostics($docF);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 56, 'method' => 'textDocument/formatting',
+    'params' => array(
+        'textDocument' => array('uri' => $docF),
+        'options' => array('tabSize' => 2, 'insertSpaces' => true),
+    ),
+));
+$resp = $client->waitResponse(56);
+$edits = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+// 按 range 从后往前应用
+usort($edits, function ($a, $b) {
+    if ($a['range']['start']['line'] !== $b['range']['start']['line']) {
+        return $b['range']['start']['line'] - $a['range']['start']['line'];
+    }
+    return $b['range']['start']['character'] - $a['range']['start']['character'];
+});
+$applied = $fmtBefore;
+foreach ($edits as $edit) {
+    $lines = explode("\n", $applied);
+    $lineIdx = $edit['range']['start']['line'];
+    $raw = $lines[$lineIdx];
+    $pre = substr($raw, 0, $edit['range']['start']['character']);
+    $post = substr($raw, $edit['range']['end']['character']);
+    $lines[$lineIdx] = $pre . $edit['newText'] . $post;
+    $applied = implode("\n", $lines);
+}
+$fmtExpected = "<!--{if \$a}-->\n<p>x</p>\n  <!--{if \$b}-->N<!--{/if}-->\n  <!--{else}-->\n<!--{/if}-->";
+check('格式化按块深度重排指令行缩进（非指令行不动）', count($edits) >= 3 && $applied === $fmtExpected,
+    'edits=' . json_encode($edits, JSON_UNESCAPED_UNICODE) . "\n结果=" . var_export($applied, true));
+
+/* ------------------------------ 18. rename + prepareRename ------------------------------ */
+
+echo "\n[18] textDocument/rename + prepareRename（block 继承链改名）\n";
+file_put_contents($tmpDir . '/base_r.htm', '<!--{block name="title"}-->T<!--{/block}-->');
+file_put_contents($tmpDir . '/page_r.htm', "<!--{extends base_r.htm}-->\n<!--{block name=\"title\"}-->P<!--{/block}-->");
+$docR = docUri($tmpDir, 'page_r.htm');
+$client->send(didOpen($docR, "<!--{extends base_r.htm}-->\n<!--{block name=\"title\"}-->P<!--{/block}-->"));
+$client->drainDiagnostics($docR);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 57, 'method' => 'textDocument/prepareRename',
+    'params' => array(
+        'textDocument' => array('uri' => $docR),
+        'position' => array('line' => 1, 'character' => 19), // name 值 "title" 内
+    ),
+));
+$resp = $client->waitResponse(57);
+check('prepareRename 返回值区间与占位符', $resp !== null && is_array($resp['result'])
+    && isset($resp['result']['placeholder']) && $resp['result']['placeholder'] === 'title'
+    && $resp['result']['range']['start']['character'] === 17,
+    json_encode(isset($resp['result']) ? $resp['result'] : null));
+
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 58, 'method' => 'textDocument/rename',
+    'params' => array(
+        'textDocument' => array('uri' => $docR),
+        'position' => array('line' => 1, 'character' => 19),
+        'newName' => 'heading',
+    ),
+));
+$resp = $client->waitResponse(58);
+$changes = ($resp !== null && is_array($resp['result']) && isset($resp['result']['changes'])) ? $resp['result']['changes'] : array();
+$pageEdits = isset($changes[$docR]) ? $changes[$docR] : array();
+$baseUri = '';
+foreach ($changes as $uriX => $editsX) {
+    if (strpos($uriX, 'base_r.htm') !== false) {
+        $baseUri = $uriX;
+    }
+}
+$baseEdits = ($baseUri !== '') ? $changes[$baseUri] : array();
+check('rename 命中继承链两个文件（page + base）', count($changes) === 2
+    && count($pageEdits) === 1 && count($baseEdits) === 1
+    && $pageEdits[0]['newText'] === 'heading' && $baseEdits[0]['newText'] === 'heading',
+    json_encode($changes, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 19. workspace/symbol ------------------------------ */
+
+echo "\n[19] workspace/symbol（tplDir 模板 / block / 宏大纲）\n";
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 59, 'method' => 'workspace/symbol',
+    'params' => array('query' => 'title'),
+));
+$resp = $client->waitResponse(59);
+$syms = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$kindSet = array();
+foreach ($syms as $sym) {
+    $kindSet[$sym['kind']] = true;
+}
+check('workspace/symbol 命中继承链 block（page_r + base_r）', count($syms) >= 2
+    && isset($kindSet[8]),
+    json_encode(array_slice($syms, 0, 5), JSON_UNESCAPED_UNICODE));
+
 
 /* ------------------------------ 11. shutdown → exit ------------------------------ */
 

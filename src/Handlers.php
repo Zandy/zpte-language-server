@@ -32,6 +32,22 @@ class ZpteLsp_Handlers
     private $definition;
     /** @var ZpteLsp_SemanticTokensProvider|null */
     private $semanticTokens;
+    /** @var ZpteLsp_DocumentHighlightProvider|null */
+    private $documentHighlight;
+    /** @var ZpteLsp_SignatureHelpProvider|null */
+    private $signatureHelp;
+    /** @var ZpteLsp_CodeActionProvider|null */
+    private $codeAction;
+    /** @var ZpteLsp_FormattingProvider|null */
+    private $formatting;
+    /** @var ZpteLsp_DocumentLinkProvider|null（tplDir 就绪后创建） */
+    private $documentLink;
+    /** @var ZpteLsp_WorkspaceSymbolProvider|null（tplDir 就绪后创建） */
+    private $workspaceSymbol;
+    /** @var ZpteLsp_InlayHintProvider|null（tplDir 就绪后创建） */
+    private $inlayHint;
+    /** @var ZpteLsp_RenameProvider|null（tplDir 就绪后创建） */
+    private $rename;
 
     /** @var string 模板根目录（definition 用） */
     private $tplDir = '';
@@ -54,6 +70,10 @@ class ZpteLsp_Handlers
             $this->completion = new ZpteLsp_CompletionProvider($this->data);
             $this->hover = new ZpteLsp_HoverProvider($this->data);
             $this->semanticTokens = new ZpteLsp_SemanticTokensProvider($this->data, $this->scanner);
+            $this->documentHighlight = new ZpteLsp_DocumentHighlightProvider($this->data, $this->scanner);
+            $this->signatureHelp = new ZpteLsp_SignatureHelpProvider($this->data);
+            $this->codeAction = new ZpteLsp_CodeActionProvider($this->data, $this->scanner);
+            $this->formatting = new ZpteLsp_FormattingProvider($this->data, $this->scanner);
         } catch (RuntimeException $e) {
             $this->data = null;
             // 数据文件异常：能力降级，服务保持可用（诊断仍可由引擎承担）
@@ -104,6 +124,10 @@ class ZpteLsp_Handlers
         }
         $this->bridge = new ZpteLsp_EngineBridge($enginePath, array($this, 'log'));
         $this->definition = new ZpteLsp_DefinitionProvider($this->tplDir, $this->data);
+        $this->documentLink = new ZpteLsp_DocumentLinkProvider($this->tplDir, $this->definition, $this->scanner, $this->data);
+        $this->workspaceSymbol = new ZpteLsp_WorkspaceSymbolProvider($this->tplDir, $this->data, $this->scanner);
+        $this->inlayHint = new ZpteLsp_InlayHintProvider($this->tplDir, $this->definition, $this->scanner, $this->data);
+        $this->rename = new ZpteLsp_RenameProvider($this->tplDir, $this->data, $this->scanner, $this->definition);
         $this->initialized = true;
 
         $capabilities = array(
@@ -120,6 +144,14 @@ class ZpteLsp_Handlers
             'definitionProvider' => true,
             'documentSymbolProvider' => true,
             'foldingRangeProvider' => true,
+            'documentLinkProvider' => array('resolveProvider' => false),
+            'documentHighlightProvider' => true,
+            'workspaceSymbolProvider' => true,
+            'signatureHelpProvider' => array('triggerCharacters' => array('|', ':', '(')),
+            'inlayHintProvider' => true,
+            'codeActionProvider' => array('codeActionKinds' => array('quickfix')),
+            'documentFormattingProvider' => true,
+            'renameProvider' => array('prepareProvider' => true),
             // 语义着色（full 请求；与 client 侧 TextMate 叠加）
             'semanticTokensProvider' => array(
                 'legend' => $this->semanticTokens !== null
@@ -133,7 +165,7 @@ class ZpteLsp_Handlers
             'capabilities' => $capabilities,
             'serverInfo' => array(
                 'name' => 'zpte-language-server',
-                'version' => '0.3.1',
+                'version' => '0.4.0',
             ),
         );
     }
@@ -287,6 +319,138 @@ class ZpteLsp_Handlers
             return null;
         }
         return $this->semanticTokens->tokensFor($doc);
+    }
+
+    /**
+     * textDocument/documentLink
+     * @param array $params
+     * @return array|null
+     */
+    public function documentLink($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->documentLink === null) {
+            return null;
+        }
+        return $this->documentLink->documentLinks($doc);
+    }
+
+    /**
+     * textDocument/documentHighlight
+     * @param array $params
+     * @return array|null
+     */
+    public function documentHighlight($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->documentHighlight === null) {
+            return null;
+        }
+        $position = isset($params['position']) ? $params['position'] : array('line' => 0, 'character' => 0);
+        return $this->documentHighlight->highlights($doc, $position);
+    }
+
+    /**
+     * workspace/symbol
+     * @param array $params
+     * @return array|null
+     */
+    public function workspaceSymbol($params)
+    {
+        if ($this->workspaceSymbol === null) {
+            return null;
+        }
+        $query = isset($params['query']) ? (string)$params['query'] : '';
+        return $this->workspaceSymbol->symbols($query);
+    }
+
+    /**
+     * textDocument/signatureHelp
+     * @param array $params
+     * @return array|null
+     */
+    public function signatureHelp($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->signatureHelp === null) {
+            return null;
+        }
+        $position = isset($params['position']) ? $params['position'] : array('line' => 0, 'character' => 0);
+        return $this->signatureHelp->signatureHelp($doc, $position);
+    }
+
+    /**
+     * textDocument/inlayHint
+     * @param array $params
+     * @return array|null
+     */
+    public function inlayHint($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->inlayHint === null) {
+            return null;
+        }
+        return $this->inlayHint->inlayHints($doc);
+    }
+
+    /**
+     * textDocument/codeAction
+     * @param array $params
+     * @return array|null
+     */
+    public function codeAction($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->codeAction === null) {
+            return null;
+        }
+        return $this->codeAction->codeActions($doc, $params);
+    }
+
+    /**
+     * textDocument/formatting
+     * @param array $params
+     * @return array|null
+     */
+    public function formatting($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->formatting === null) {
+            return null;
+        }
+        $options = isset($params['options']) && is_array($params['options']) ? $params['options'] : array();
+        return $this->formatting->format($doc, $options);
+    }
+
+    /**
+     * textDocument/rename
+     * @param array $params
+     * @return array|null
+     */
+    public function rename($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->rename === null) {
+            return null;
+        }
+        $position = isset($params['position']) ? $params['position'] : array('line' => 0, 'character' => 0);
+        $newName = isset($params['newName']) ? (string)$params['newName'] : '';
+        return $this->rename->rename($doc, $position, $newName);
+    }
+
+    /**
+     * textDocument/prepareRename
+     * @param array $params
+     * @return array|null
+     */
+    public function prepareRename($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->rename === null) {
+            return null;
+        }
+        $position = isset($params['position']) ? $params['position'] : array('line' => 0, 'character' => 0);
+        return $this->rename->prepareRename($doc, $position);
     }
 
     /**
