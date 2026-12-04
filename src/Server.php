@@ -195,6 +195,9 @@ class ZpteLsp_Server
                 case 'textDocument/references':
                     $this->sendResponse($id, $this->handlers->references($params));
                     return;
+                case 'documentLink/resolve':
+                    $this->sendResponse($id, $this->handlers->documentLinkResolve($params));
+                    return;
                 case 'textDocument/signatureHelp':
                     $this->sendResponse($id, $this->handlers->signatureHelp($params));
                     return;
