@@ -11,6 +11,12 @@
 - 新增 `scripts/format.php`：模板格式化 CLI——与 textDocument/formatting
   同一实现（FormattingProvider），支持 `--check`（格式漂移 → exit 1，CI 门禁）
   与 stdin→stdout。
+- references 增强：`includeDeclaration=false` 排除光标所在出现点（保守口径）。
+- documentLink 惰性解析：tplDir 文件数 > 300 时初始响应只带 `data.rawPath`，
+  目标经 `documentLink/resolve` 按需补齐（大目录打开提速）；小目录急切口径
+  不变；resolve 幂等（已有 target 原样返回）。
+- semanticTokens 新增 `declaration` 修饰符（图例 tokenModifiers）：块/宏定义
+  （开标签带 name 属性）的指令名携带该位，主题可对定义/引用差分着色。
 - 修复：documentLink/inlay/rename 路径参数偏移差一（name 后前导空白被吞）；
   RenameProvider 符号链接路径规范化（macOS /var → /private/var）；
   交错嵌套家族比较斜线口径。

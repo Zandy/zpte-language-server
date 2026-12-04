@@ -42,6 +42,12 @@ class ZpteLsp_ReferencesProvider
         if ($target === null) {
             return null;
         }
+        // includeDeclaration=false：排除光标所在的出现点（保守口径——
+        // 把当前命中视为声明出现；块/宏的「真定义」判定交由调用方语义）
+        $excludeOrigin = !isset($context['includeDeclaration']) || !$context['includeDeclaration'];
+        $originUri = $doc->getUri();
+        $originStart = isset($target['start']) ? $target['start'] : -1;
+        $originEnd = isset($target['end']) ? $target['end'] : -1;
         if ($this->tplDir === '') {
             return null;
         }
@@ -82,7 +88,10 @@ class ZpteLsp_ReferencesProvider
                         $hit = array('start' => $val['start'], 'end' => $val['end']);
                     }
                 }
-                if ($hit !== null) {
+                if (
+                    $hit !== null
+                    && !($excludeOrigin && $uri === $originUri && $hit['start'] === $originStart && $hit['end'] === $originEnd)
+                ) {
                     $locations[] = array(
                         'uri' => $uri,
                         'range' => array(

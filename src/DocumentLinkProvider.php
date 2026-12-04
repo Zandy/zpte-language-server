@@ -11,7 +11,13 @@
 
 class ZpteLsp_DocumentLinkProvider
 {
+    /** 惰性解析阈值：tplDir 文件数超过该值时 documentLink 只带 data，目标经 resolve 补齐 */
+    const LAZY_THRESHOLD = 300;
+
     /** @var array 支持路径跳转的指令清单（与 DefinitionProvider 一致） */
+    /** @var bool|null 惰性解析判定缓存（null = 未探测） */
+    private $lazyCache;
+
     private $pathDirectives = array('template', 'include', 'include_once', 'extends');
 
     /** @var string 模板根目录（空串 = 未配置） */
@@ -52,6 +58,9 @@ class ZpteLsp_DocumentLinkProvider
         $literalRegions = $this->scanner->collectLiteralRegions($scan['tags'], strlen($text));
         $logicRightLen = strlen($this->data->getLogicRight());
 
+        // 大 tplDir（> LAZY_THRESHOLD 文件）走惰性解析：初始响应只带 data.rawPath，
+        // 目标由 documentLink/resolve 按需解析（避免每次打开文档全目录探测）
+        $lazy = $this->isLazy();
         $links = array();
         foreach ($scan['tags'] as $tag) {
             if (ZpteLsp_SemanticTokensProvider::offsetInRegions($tag['start'], $literalRegions)) {
@@ -65,19 +74,72 @@ class ZpteLsp_DocumentLinkProvider
             if ($arg === null) {
                 continue;
             }
-            $target = $this->definition->resolvePath($arg['path']);
-            if ($target === null) {
-                continue;
-            }
-            $links[] = array(
+            $link = array(
                 'range' => array(
                     'start' => $doc->offsetToPosition($arg['start']),
                     'end' => $doc->offsetToPosition($arg['end']),
                 ),
-                'target' => $this->definition->pathToUri($target),
+                // data.rawPath 恒定携带：resolve 幂等（已有 target 的链接原样返回）
+                'data' => array('rawPath' => $arg['path']),
             );
+            if ($lazy) {
+                $links[] = $link;
+                continue;
+            }
+            $target = $this->definition->resolvePath($arg['path']);
+            if ($target === null) {
+                continue; // 小目录急切模式：解析不到的路径不产链接（既有口径）
+            }
+            $link['target'] = $this->definition->pathToUri($target);
+            $links[] = $link;
         }
         return ($links !== array()) ? $links : null;
+    }
+
+    /**
+     * documentLink/resolve：为缺 target 的链接按需解析目标
+     *
+     * @param array $link 客户端回传的链接（含 data.rawPath）
+     * @return array 链接（target 就位或原样返回）
+     */
+    public function resolveLink($link)
+    {
+        if (!is_array($link) || isset($link['target']) || !isset($link['data']['rawPath'])) {
+            return $link;
+        }
+        if ($this->definition === null) {
+            return $link;
+        }
+        $target = $this->definition->resolvePath((string)$link['data']['rawPath']);
+        if ($target !== null) {
+            $link['target'] = $this->definition->pathToUri($target);
+        }
+        return $link;
+    }
+
+    /** 是否走惰性解析（tplDir 文件数 > 阈值；实例内缓存目录计数） */
+    private function isLazy()
+    {
+        if ($this->lazyCache === null) {
+            $this->lazyCache = false;
+            if ($this->tplDir !== '' && is_dir($this->tplDir)) {
+                $count = 0;
+                $it = new RecursiveIteratorIterator(
+                    new RecursiveDirectoryIterator($this->tplDir, FilesystemIterator::SKIP_DOTS),
+                    RecursiveIteratorIterator::LEAVES_ONLY
+                );
+                foreach ($it as $file) {
+                    if ($file->isFile()) {
+                        $count += 1;
+                        if ($count > self::LAZY_THRESHOLD) {
+                            $this->lazyCache = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return $this->lazyCache;
     }
 
     /**

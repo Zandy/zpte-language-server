@@ -147,7 +147,7 @@ class ZpteLsp_Handlers
             'definitionProvider' => true,
             'documentSymbolProvider' => true,
             'foldingRangeProvider' => true,
-            'documentLinkProvider' => array('resolveProvider' => false),
+            'documentLinkProvider' => array('resolveProvider' => true),
             'documentHighlightProvider' => true,
             'workspaceSymbolProvider' => true,
             'signatureHelpProvider' => array('triggerCharacters' => array('|', ':', '(')),
@@ -424,6 +424,16 @@ class ZpteLsp_Handlers
         }
         $options = isset($params['options']) && is_array($params['options']) ? $params['options'] : array();
         return $this->formatting->format($doc, $options);
+    }
+
+    /**
+     * documentLink/resolve（大 tplDir 惰性解析：按 data.rawPath 补 target）
+     * @param array $link 客户端回传的链接
+     * @return array
+     */
+    public function documentLinkResolve($link)
+    {
+        return ($this->documentLink !== null) ? $this->documentLink->resolveLink($link) : $link;
     }
 
     /**

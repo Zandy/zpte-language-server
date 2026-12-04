@@ -476,11 +476,11 @@ check('serverInfo.name = zpte-language-server', isset($initResp['result']['serve
     && $initResp['result']['serverInfo']['name'] === 'zpte-language-server');
 check('serverInfo.version = 0.5.0', isset($initResp['result']['serverInfo']['version'])
     && $initResp['result']['serverInfo']['version'] === '0.5.0');
-check('semanticTokensProvider：图例（与 zpte-vscode TOKEN_TYPES 一致）+ full 声明',
+check('semanticTokensProvider：图例（含 declaration 修饰符）+ full 声明',
     isset($caps['semanticTokensProvider']['legend']['tokenTypes'])
     && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal', 'keyword')
     && isset($caps['semanticTokensProvider']['legend']['tokenModifiers'])
-    && $caps['semanticTokensProvider']['legend']['tokenModifiers'] === array()
+    && $caps['semanticTokensProvider']['legend']['tokenModifiers'] === array('declaration')
     && $caps['semanticTokensProvider']['full'] === true
     && !array_key_exists('range', $caps['semanticTokensProvider']),
     json_encode(isset($caps['semanticTokensProvider']) ? $caps['semanticTokensProvider'] : null, JSON_UNESCAPED_UNICODE));
@@ -1258,6 +1258,20 @@ $refs = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array(
 check('include 路径引用：自身 2 处 + 目标文件可解析', count($refs) === 2,
     json_encode($refs, JSON_UNESCAPED_UNICODE));
 
+// includeDeclaration=false：排除光标所在出现点 → 1 处
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 63, 'method' => 'textDocument/references',
+    'params' => array(
+        'textDocument' => array('uri' => $docRf),
+        'position' => array('line' => 0, 'character' => 15),
+        'context' => array('includeDeclaration' => false),
+    ),
+));
+$resp = $client->waitResponse(63);
+$refs2 = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('includeDeclaration=false 排除光标出现点（2 → 1）', count($refs2) === 1,
+    json_encode($refs2, JSON_UNESCAPED_UNICODE));
+
 // block 名引用（继承链：page_r ↔ base_r 已在 tplDir）
 $client->send(array(
     'jsonrpc' => '2.0', 'id' => 62, 'method' => 'textDocument/references',
@@ -1276,6 +1290,68 @@ foreach ($refs as $r) {
 check('block 名引用命中继承链（page_r + base_r）', count($refs) === 2
     && in_array($docR, $refFiles, true),
     json_encode($refs, JSON_UNESCAPED_UNICODE));
+
+
+/* ------------------------------ 23. documentLink resolve（惰性解析） ------------------------------ */
+
+echo "\n[23] documentLink/resolve（data.rawPath → target 按需补齐）\n";
+$docDl = docUri($tmpDir, 'dl-resolve.htm');
+$client->send(didOpen($docDl, "<!--{include nav.htm}-->"));
+$client->drainDiagnostics($docDl);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 70, 'method' => 'textDocument/documentLink',
+    'params' => array('textDocument' => array('uri' => $docDl)),
+));
+$resp = $client->waitResponse(70);
+$links = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('documentLink 携带 data.rawPath（小目录急切模式直接给 target）',
+    count($links) === 1 && isset($links[0]['data']['rawPath']) && $links[0]['data']['rawPath'] === 'nav.htm',
+    json_encode($links, JSON_UNESCAPED_UNICODE));
+// resolve 幂等：带 target 的链接原样返回；缺 target 的按 rawPath 补齐
+$linkIn = $links[0];
+unset($linkIn['target']);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 71, 'method' => 'documentLink/resolve',
+    'params' => $linkIn,
+));
+$resp = $client->waitResponse(71);
+$resolved = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('resolve 按 data.rawPath 补 target（指向 nav.htm）',
+    isset($resolved['target']) && strpos($resolved['target'], 'nav.htm') !== false,
+    json_encode($resolved, JSON_UNESCAPED_UNICODE));
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 72, 'method' => 'documentLink/resolve',
+    'params' => $links[0],
+));
+$resp = $client->waitResponse(72);
+check('resolve 幂等：已有 target 的链接原样返回',
+    $resp !== null && is_array($resp['result']) && $resp['result'] === $links[0],
+    json_encode($resp, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 24. semanticTokens declaration 修饰符 ------------------------------ */
+
+echo "\n[24] semanticTokens declaration 修饰符（block/macro 定义名）\n";
+$docDecl = docUri($tmpDir, 'decl-mod.htm');
+$client->send(didOpen($docDecl, "<!--{macro hero}-->M<!--{/macro}--><!--{call hero}-->"));
+$client->drainDiagnostics($docDecl);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 73, 'method' => 'textDocument/semanticTokens/full',
+    'params' => array('textDocument' => array('uri' => $docDecl)),
+));
+$resp = $client->waitResponse(73);
+$declOk = false;
+if ($resp !== null && isset($resp['result']['data'])) {
+    $data = $resp['result']['data'];
+    // 图例下标：directive=0；扫描五元组找「macro 定义名（第 0 行 char 8 附近，长度 4）带 mod bit0」
+    $line = 0; $char = 0;
+    for ($i = 0; $i + 4 < count($data); $i += 5) {
+        if ($data[$i] === 0) { $char += $data[$i + 1]; } else { $line += $data[$i]; $char = $data[$i + 1]; }
+        if ($line === 0 && $char === 5 && $data[$i + 2] === 5 && $data[$i + 3] === 0 && ($data[$i + 4] & 1) === 1) {
+            $declOk = true;
+        }
+    }
+}
+check('macro 定义名（directive token）携带 declaration 修饰符位', $declOk);
 
 
 /* ------------------------------ 11. shutdown → exit ------------------------------ */

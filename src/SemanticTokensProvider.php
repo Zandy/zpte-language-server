@@ -23,6 +23,9 @@
 
 class ZpteLsp_SemanticTokensProvider
 {
+    /** 修饰符位：declaration（块/宏定义指令名） */
+    const MOD_DECLARATION = 1;
+
     /** @var array token 类型图例（与 zpte-vscode TOKEN_TYPES 严格一致） */
     private static $tokenTypes = array(
         'directive',
@@ -57,7 +60,7 @@ class ZpteLsp_SemanticTokensProvider
     {
         return array(
             'tokenTypes' => self::$tokenTypes,
-            'tokenModifiers' => array(),
+            'tokenModifiers' => array('declaration'),
         );
     }
 
@@ -89,10 +92,13 @@ class ZpteLsp_SemanticTokensProvider
             if (self::offsetInRegions($tag['start'], $regions)) {
                 continue; // literal 内容（含其中的标签）不产 token
             }
+            // 块/宏的「定义」（开标签带 name 属性）标 declaration 修饰符
+            $isDecl = !$tag['isClose'] && in_array(ltrim($tag['name'], '/'), array('block', 'macro'), true);
             $spans[] = array(
                 'start' => $tag['nameStart'],
                 'end' => $tag['nameEnd'],
                 'type' => $tag['isClose'] ? 'directiveClose' : 'directive',
+                'mods' => $isDecl ? self::MOD_DECLARATION : 0,
             );
             $argsEnd = $tag['end'] - $logicRightLen;
             $this->addStrings($spans, $text, $tag['nameEnd'], $argsEnd);
@@ -123,7 +129,14 @@ class ZpteLsp_SemanticTokensProvider
         usort($spans, array($this, 'compareSpans'));
         $entries = array();
         foreach ($spans as $span) {
-            $this->pushSpan($entries, $doc, $span['start'], $span['end'], self::typeIndex($span['type']));
+            $this->pushSpan(
+                $entries,
+                $doc,
+                $span['start'],
+                $span['end'],
+                self::typeIndex($span['type']),
+                isset($span['mods']) ? $span['mods'] : 0
+            );
         }
         return array('data' => $this->encode($entries));
     }
@@ -180,9 +193,10 @@ class ZpteLsp_SemanticTokensProvider
      * @param int $startOffset 起始绝对偏移
      * @param int $endOffset 结束绝对偏移
      * @param int $typeIndex 图例下标
+     * @param int $mods 修饰符位掩码（bit0 = declaration）
      * @return void
      */
-    private function pushSpan(&$entries, $doc, $startOffset, $endOffset, $typeIndex)
+    private function pushSpan(&$entries, $doc, $startOffset, $endOffset, $typeIndex, $mods = 0)
     {
         $startPos = $doc->offsetToPosition($startOffset);
         $endPos = $doc->offsetToPosition($endOffset);
@@ -191,7 +205,7 @@ class ZpteLsp_SemanticTokensProvider
             $startChar = ($line === $startPos['line']) ? $startPos['character'] : 0;
             $endChar = ($line === $endPos['line']) ? $endPos['character'] : $lineLen;
             if ($endChar > $startChar) {
-                $entries[] = array($line, $startChar, $endChar - $startChar, $typeIndex);
+                $entries[] = array($line, $startChar, $endChar - $startChar, $typeIndex, $mods);
             }
         }
     }
@@ -212,6 +226,7 @@ class ZpteLsp_SemanticTokensProvider
         $first = true;
         foreach ($entries as $entry) {
             list($line, $startChar, $length, $typeIndex) = $entry;
+            $mods = isset($entry[4]) ? $entry[4] : 0;
             if ($first) {
                 $deltaLine = $line;
                 $deltaChar = $startChar;
@@ -230,7 +245,7 @@ class ZpteLsp_SemanticTokensProvider
             $data[] = $deltaChar;
             $data[] = $length;
             $data[] = $typeIndex;
-            $data[] = 0; // tokenModifiers：无
+            $data[] = $mods; // tokenModifiers 位掩码（bit0 = declaration）
             $prevLine = $line;
             $prevChar = $startChar;
             $prevEnd = $startChar + $length;
