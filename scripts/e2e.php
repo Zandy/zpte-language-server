@@ -474,8 +474,8 @@ check('textDocumentSync：openClose + 增量(2)', isset($caps['textDocumentSync'
     && isset($caps['textDocumentSync']['change']) && $caps['textDocumentSync']['change'] === 2);
 check('serverInfo.name = zpte-language-server', isset($initResp['result']['serverInfo']['name'])
     && $initResp['result']['serverInfo']['name'] === 'zpte-language-server');
-check('serverInfo.version = 0.4.0', isset($initResp['result']['serverInfo']['version'])
-    && $initResp['result']['serverInfo']['version'] === '0.4.0');
+check('serverInfo.version = 0.5.0', isset($initResp['result']['serverInfo']['version'])
+    && $initResp['result']['serverInfo']['version'] === '0.5.0');
 check('semanticTokensProvider：图例（与 zpte-vscode TOKEN_TYPES 一致）+ full 声明',
     isset($caps['semanticTokensProvider']['legend']['tokenTypes'])
     && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal', 'keyword')
@@ -1153,6 +1153,129 @@ foreach ($syms as $sym) {
 check('workspace/symbol 命中继承链 block（page_r + base_r）', count($syms) >= 2
     && isset($kindSet[8]),
     json_encode(array_slice($syms, 0, 5), JSON_UNESCAPED_UNICODE));
+
+
+/* ------------------------------ 20. codeAction：with 缺 "=" ------------------------------ */
+
+echo "\n[20] codeAction：with 缺 =（主动探测 quickfix）\n";
+$docW = docUri($tmpDir, 'with-fix.htm');
+$client->send(didOpen($docW, "<!--{template sub.htm with [\"k\"=>1]}-->"));
+$client->drainDiagnostics($docW);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 60, 'method' => 'textDocument/codeAction',
+    'params' => array(
+        'textDocument' => array('uri' => $docW),
+        'range' => array('start' => array('line' => 0, 'character' => 22), 'end' => array('line' => 0, 'character' => 26)),
+        'context' => array('diagnostics' => array()),
+    ),
+));
+$resp = $client->waitResponse(60);
+$acts = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$withFix = null;
+foreach ($acts as $act) {
+    if (strpos($act['title'], '为 with 传参补 "="') !== false) {
+        $withFix = $act;
+    }
+}
+check('裸 with 提供补 = quickfix（插入点在 with 之后）', $withFix !== null
+    && isset($withFix['edit']['changes'][$docW][0]['range']['start']['character'])
+    && $withFix['edit']['changes'][$docW][0]['range']['start']['character'] === 26
+    && $withFix['edit']['changes'][$docW][0]['newText'] === '=',
+    json_encode($acts, JSON_UNESCAPED_UNICODE));
+
+// 合法形态（with=）不误报
+$docOK = docUri($tmpDir, 'with-ok.htm');
+$client->send(didOpen($docOK, "<!--{template sub.htm with=[\"k\"=>1]}-->"));
+$client->drainDiagnostics($docOK);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 60, 'method' => 'textDocument/codeAction',
+    'params' => array(
+        'textDocument' => array('uri' => $docOK),
+        'range' => array('start' => array('line' => 0, 'character' => 0), 'end' => array('line' => 0, 'character' => 1)),
+        'context' => array('diagnostics' => array()),
+    ),
+));
+$resp = $client->waitResponse(60);
+$acts = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$noFalse = true;
+foreach ($acts as $act) {
+    if (strpos($act['title'], 'with') !== false) {
+        $noFalse = false;
+    }
+}
+check('合法 with= 不产生 quickfix（无误报）', $noFalse, json_encode($acts, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 21. codeAction：交错嵌套交换 ------------------------------ */
+
+echo "\n[21] codeAction：交错嵌套闭合交换\n";
+$docSW = docUri($tmpDir, 'swap.htm');
+$client->send(didOpen($docSW, "<!--{if \$a}--><!--{loop \$b}--><!--{/if}--><!--{/loop}-->"));
+$client->drainDiagnostics($docSW);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 61, 'method' => 'textDocument/codeAction',
+    'params' => array(
+        'textDocument' => array('uri' => $docSW),
+        'range' => array('start' => array('line' => 0, 'character' => 36), 'end' => array('line' => 0, 'character' => 37)),
+        'context' => array('diagnostics' => array()),
+    ),
+));
+$resp = $client->waitResponse(61);
+$acts = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$swapFix = null;
+foreach ($acts as $act) {
+    if (strpos($act['title'], '交换交错嵌套') !== false) {
+        $swapFix = $act;
+    }
+}
+check('交错嵌套提供交换 quickfix', $swapFix !== null,
+    json_encode($acts, JSON_UNESCAPED_UNICODE));
+if ($swapFix !== null) {
+    $edit = isset($swapFix['edit']['changes'][$docSW][0]) ? $swapFix['edit']['changes'][$docSW][0] : null;
+    check('交换编辑 = 后闭合 + 前闭合（相邻无内容）', $edit !== null
+        && $edit['range']['start']['character'] === 30
+        && $edit['range']['end']['character'] === 56
+        && $edit['newText'] === '<!--{/loop}--><!--{/if}-->',
+        json_encode($edit));
+}
+
+/* ------------------------------ 22. references ------------------------------ */
+
+echo "\n[22] textDocument/references（include 路径 / block 名）\n";
+$docRf = docUri($tmpDir, 'ref-include.htm');
+file_put_contents($tmpDir . '/ref-include.htm', "<!--{include nav.htm}-->\n<!--{include nav.htm}-->");
+$client->send(didOpen($docRf, file_get_contents($tmpDir . '/ref-include.htm')));
+$client->drainDiagnostics($docRf);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 62, 'method' => 'textDocument/references',
+    'params' => array(
+        'textDocument' => array('uri' => $docRf),
+        'position' => array('line' => 0, 'character' => 15),
+        'context' => array('includeDeclaration' => true),
+    ),
+));
+$resp = $client->waitResponse(62);
+$refs = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('include 路径引用：自身 2 处 + 目标文件可解析', count($refs) === 2,
+    json_encode($refs, JSON_UNESCAPED_UNICODE));
+
+// block 名引用（继承链：page_r ↔ base_r 已在 tplDir）
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 62, 'method' => 'textDocument/references',
+    'params' => array(
+        'textDocument' => array('uri' => $docR),
+        'position' => array('line' => 1, 'character' => 19), // name="title" 值上
+        'context' => array('includeDeclaration' => true),
+    ),
+));
+$resp = $client->waitResponse(62);
+$refs = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$refFiles = array();
+foreach ($refs as $r) {
+    $refFiles[] = $r['uri'];
+}
+check('block 名引用命中继承链（page_r + base_r）', count($refs) === 2
+    && in_array($docR, $refFiles, true),
+    json_encode($refs, JSON_UNESCAPED_UNICODE));
 
 
 /* ------------------------------ 11. shutdown → exit ------------------------------ */
