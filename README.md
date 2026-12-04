@@ -59,7 +59,7 @@ LSP client 以子进程方式启动它，通过 stdIO（`Content-Length` 帧头 
 | `textDocument/definition` | ✓ | `template` / `include` / `include_once` / `extends` 路径 → 目标文件 Location（tplDir 相对解析 + 自动补 .htm，拒绝绝对路径与 `..` 越界）；按配置定界符定位标签 |
 | `textDocument/foldingRange` | ✓ | 栈式块配对（对齐引擎后开先闭思想）：块起止行 region + 跨行模板注释 comment；按配置定界符扫描 |
 | `textDocument/documentSymbol` | ✓ | 层级大纲：根为模板文件（File），块指令按语义映射 SymbolKind（if→Boolean、loop→Array、switch→Enum、macro→Function…），分支标记（else/case/loop-else…）挂为子符号；按配置定界符扫描 |
-| `textDocument/semanticTokens/full` | ✓ | 定界符感知语义着色（与 client 侧 TextMate 叠加）。图例 `directive / directiveClose / output / filter / string / comment-literal`（与 zpte-vscode TOKEN_TYPES 严格一致），无修饰符；literal 保护区内容透传不产 token；delta 编码（区间按行拆分、互不重叠） |
+| `textDocument/semanticTokens/full` | ✓ | 定界符感知语义着色（与 client 侧 TextMate 叠加）。图例 `directive / directiveClose / output / filter / string / comment-literal / keyword`（`as`/`with` 关键字）（与 zpte-vscode TOKEN_TYPES 严格一致），无修饰符；literal 保护区内容透传不产 token；delta 编码（区间按行拆分、互不重叠） |
 
 支持语言：`zpte`、`html`。
 

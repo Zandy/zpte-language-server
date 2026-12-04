@@ -2,6 +2,13 @@
 
 本项目的版本号独立于 php-template-engine 与 zpte-vscode 演进。
 
+## 0.3.1 — 2026-12-04
+
+- semanticTokens：图例新增标准 `keyword`；`loop` / `foreach` / `custom-loop`
+  参数内的 `as`、`template` 参数内的 `with` 输出 keyword token（整词匹配，
+  跳过引号字符串）。客户端开启语义着色时，`as`/`with` 与 TextMate 版一致。
+- serverInfo.version → 0.3.1。
+
 ## 0.3.0 — 2026-12-03
 
 - data/zpte.json：trans 指令条目更新——args 补 locale/two/few/many，
