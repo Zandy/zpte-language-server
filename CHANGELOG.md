@@ -1,5 +1,20 @@
 # 更新日志（zpte-language-server）
 
+## 0.5.0 — 2026-12-05
+
+- 新增 `textDocument/references`：block 名（继承链内）/ 宏名（全局）/
+  include 路径引用查找（tplDir 全量扫描，literal 保护区跳过）。
+- codeAction quickfix 扩展：
+  - `with` 缺 "=" → 补 "="（主动探测：裸 with 后跟 [/{/结尾触发；
+    路径字符串里的 with 不误报）；
+  - 交错嵌套（ZTE103 家族）→ 相邻闭合交换（家族校验通过才提供）。
+- 新增 `scripts/format.php`：模板格式化 CLI——与 textDocument/formatting
+  同一实现（FormattingProvider），支持 `--check`（格式漂移 → exit 1，CI 门禁）
+  与 stdin→stdout。
+- 修复：documentLink/inlay/rename 路径参数偏移差一（name 后前导空白被吞）；
+  RenameProvider 符号链接路径规范化（macOS /var → /private/var）；
+  交错嵌套家族比较斜线口径。
+
 ## 0.4.0 — 2026-12-05
 
 - 新增 8 个 LSP 能力（全部零引擎行为变化，纯 server 侧）：

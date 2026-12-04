@@ -48,6 +48,8 @@ class ZpteLsp_Handlers
     private $inlayHint;
     /** @var ZpteLsp_RenameProvider|null（tplDir 就绪后创建） */
     private $rename;
+    /** @var ZpteLsp_ReferencesProvider|null（tplDir 就绪后创建） */
+    private $references;
 
     /** @var string 模板根目录（definition 用） */
     private $tplDir = '';
@@ -128,6 +130,7 @@ class ZpteLsp_Handlers
         $this->workspaceSymbol = new ZpteLsp_WorkspaceSymbolProvider($this->tplDir, $this->data, $this->scanner);
         $this->inlayHint = new ZpteLsp_InlayHintProvider($this->tplDir, $this->definition, $this->scanner, $this->data);
         $this->rename = new ZpteLsp_RenameProvider($this->tplDir, $this->data, $this->scanner, $this->definition);
+        $this->references = new ZpteLsp_ReferencesProvider($this->tplDir, $this->data, $this->scanner, $this->definition);
         $this->initialized = true;
 
         $capabilities = array(
@@ -152,6 +155,7 @@ class ZpteLsp_Handlers
             'codeActionProvider' => array('codeActionKinds' => array('quickfix')),
             'documentFormattingProvider' => true,
             'renameProvider' => array('prepareProvider' => true),
+            'referencesProvider' => true,
             // 语义着色（full 请求；与 client 侧 TextMate 叠加）
             'semanticTokensProvider' => array(
                 'legend' => $this->semanticTokens !== null
@@ -165,7 +169,7 @@ class ZpteLsp_Handlers
             'capabilities' => $capabilities,
             'serverInfo' => array(
                 'name' => 'zpte-language-server',
-                'version' => '0.4.0',
+                'version' => '0.5.0',
             ),
         );
     }
@@ -420,6 +424,22 @@ class ZpteLsp_Handlers
         }
         $options = isset($params['options']) && is_array($params['options']) ? $params['options'] : array();
         return $this->formatting->format($doc, $options);
+    }
+
+    /**
+     * textDocument/references（block / 宏 / include 路径引用查找）
+     * @param array $params
+     * @return array|null
+     */
+    public function references($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->references === null) {
+            return null;
+        }
+        $position = isset($params['position']) ? $params['position'] : array('line' => 0, 'character' => 0);
+        $context = isset($params['context']) && is_array($params['context']) ? $params['context'] : array();
+        return $this->references->references($doc, $position, $context);
     }
 
     /**

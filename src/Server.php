@@ -14,7 +14,7 @@
 class ZpteLsp_Server
 {
     const SERVER_NAME = 'zpte-language-server';
-    const SERVER_VERSION = '0.4.0';
+    const SERVER_VERSION = '0.5.0';
 
     /** @var ZpteLsp_Handlers */
     private $handlers;
@@ -191,6 +191,9 @@ class ZpteLsp_Server
                     return;
                 case 'workspace/symbol':
                     $this->sendResponse($id, $this->handlers->workspaceSymbol($params));
+                    return;
+                case 'textDocument/references':
+                    $this->sendResponse($id, $this->handlers->references($params));
                     return;
                 case 'textDocument/signatureHelp':
                     $this->sendResponse($id, $this->handlers->signatureHelp($params));
