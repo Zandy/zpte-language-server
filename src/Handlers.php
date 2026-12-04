@@ -133,7 +133,7 @@ class ZpteLsp_Handlers
             'capabilities' => $capabilities,
             'serverInfo' => array(
                 'name' => 'zpte-language-server',
-                'version' => '0.2.0',
+                'version' => '0.3.0',
             ),
         );
     }
