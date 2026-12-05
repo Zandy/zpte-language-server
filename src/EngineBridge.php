@@ -165,7 +165,7 @@ class ZpteLsp_EngineBridge
                     'end' => array('line' => $line, 'character' => $lineLength),
                 ),
                 'severity' => $this->mapSeverity(isset($item['level']) ? $item['level'] : ''),
-                'code' => isset($item['code']) ? (string)$item['code'] : 'ZTE100',
+                'code' => isset($item['code']) ? (string)$item['code'] : 'ZPTE100',
                 'source' => 'zpte',
                 'message' => $message,
             );
