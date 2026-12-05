@@ -11,7 +11,7 @@
  *   1. initialize 能力声明（capabilities / serverInfo）；
  *   2. 多消息同一缓冲区分帧：initialized + didOpen 两个帧一次 fwrite；
  *   3. publishDiagnostics 内容断言（code / line / severity / message 拼建议）；
- *   4. didChange 整文替换清空与再报错（ZTE103 交错嵌套）；
+ *   4. didChange 整文替换清空与再报错（ZPTE103 交错嵌套）；
  *   5. didChange 增量修改（range 插入）修复未闭合块；
  *   6. 补全三类上下文（指令 / 过滤器 / is 测试），中文行验证 UTF-16 位置映射；
  *   7. 悬停四类目标（指令 / is 类型 / is 关键字 / 过滤器）与 Markdown 文档；
@@ -500,8 +500,8 @@ if (!check('两帧同一缓冲区均被正确解析，publishDiagnostics 到达'
     exit(1);
 }
 $diags = isset($notif['params']['diagnostics']) ? $notif['params']['diagnostics'] : array();
-check('结构错误被识别且恰好 1 条（ZTE101 未闭合 if）', count($diags) === 1
-    && isset($diags[0]['code']) && $diags[0]['code'] === 'ZTE101',
+check('结构错误被识别且恰好 1 条（ZPTE101 未闭合 if）', count($diags) === 1
+    && isset($diags[0]['code']) && $diags[0]['code'] === 'ZPTE101',
     json_encode($diags, JSON_UNESCAPED_UNICODE));
 check('行号 1 基 → 0 基（第 1 行 → line 0）', count($diags) === 1 && $diags[0]['range']['start']['line'] === 0);
 check('severity error→1，source=zpte', count($diags) === 1 && $diags[0]['severity'] === 1 && $diags[0]['source'] === 'zpte');
@@ -512,7 +512,7 @@ check('字符区间为整行（0 → 行长）', count($diags) === 1
 
 /* ------------------------------ 3. didChange 整文替换 ------------------------------ */
 
-echo "\n[3] didChange 整文替换：修复清空 → 再破坏报 ZTE103\n";
+echo "\n[3] didChange 整文替换：修复清空 → 再破坏报 ZPTE103\n";
 $client->send(didChangeFull($docA, "<!--{if \$a}-->x<!--{/if}-->", 2));
 $notif = $client->waitNotification(diagFor($docA));
 check('修复后诊断清空', $notif !== null && $notif['params']['diagnostics'] === array(),
@@ -523,12 +523,12 @@ $client->send(didChangeFull($docA, $brokenTpl, 3));
 $notif = $client->waitNotification(diagFor($docA));
 $diags = $notif !== null ? $notif['params']['diagnostics'] : array();
 // 引擎对交错嵌套报两条：ZTE103（/loop 与 if 家族错排，第 2 行）与 ZTE102（错排后 /if 变多余，第 3 行）
-check('交错嵌套报 ZTE103（第 2 行 → line 1）', count($diags) >= 1
-    && isset($diags[0]['code']) && $diags[0]['code'] === 'ZTE103'
+check('交错嵌套报 ZPTE103（第 2 行 → line 1）', count($diags) >= 1
+    && isset($diags[0]['code']) && $diags[0]['code'] === 'ZPTE103'
     && $diags[0]['range']['start']['line'] === 1,
     json_encode($diags, JSON_UNESCAPED_UNICODE));
-check('错排后的 /if 报 ZTE102（第 3 行 → line 2）', count($diags) >= 2
-    && isset($diags[1]['code']) && $diags[1]['code'] === 'ZTE102'
+check('错排后的 /if 报 ZPTE102（第 3 行 → line 2）', count($diags) >= 2
+    && isset($diags[1]['code']) && $diags[1]['code'] === 'ZPTE102'
     && $diags[1]['range']['start']['line'] === 2,
     json_encode($diags, JSON_UNESCAPED_UNICODE));
 $client->send(didChangeFull($docA, "<!--{if \$a}-->x<!--{/if}-->", 4));
@@ -542,7 +542,7 @@ $gOpen = "<!--{loop \$rows as \$r}-->y";
 $client->send(didOpen($docG, $gOpen . "\n"));
 $notif = $client->drainDiagnostics($docG);
 $diags = $notif !== null ? $notif['params']['diagnostics'] : array();
-check('增量前：loop 未闭合报 ZTE101', count($diags) === 1 && $diags[0]['code'] === 'ZTE101',
+check('增量前：loop 未闭合报 ZPTE101', count($diags) === 1 && $diags[0]['code'] === 'ZPTE101',
     json_encode($diags, JSON_UNESCAPED_UNICODE));
 $insertAt = strlen("<!--{loop \$rows as \$r}-->");
 $client->send(array(
