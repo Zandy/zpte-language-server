@@ -7,7 +7,7 @@
  *   2. 未闭合块（EOF 时栈非空）→ 在文档末尾按后开先闭顺序补全部闭合标签。
  *
  * 与诊断的关联：context.diagnostics 中 range 覆盖缺陷位置的条目会被挂到
- * 对应 CodeAction 上（kind = quickfix）。交错嵌套（ZTE103）的重排暂不提供。
+ * 对应 CodeAction 上（kind = quickfix）。交错嵌套（ZPTE103，历史码 ZTE103）的重排暂不提供。
  */
 
 class ZpteLsp_CodeActionProvider
