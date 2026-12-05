@@ -20,6 +20,8 @@
 - completion 增强：`name="` 值上下文补全——block 补本文档 + extends 链祖先
   块名（覆盖点提示，虚拟文档从内存文本解析第一父级）；macro/call 补
   tplDir 全部宏定义名（属性形态 `name=`，对齐引擎宏语法）。
+- 诊断码契约随引擎正名：`code` 输出 ZPTE1xx（引擎 `legacy_code` 字段
+  保留 ZTE1xx 过渡）；LS 全链路断言已迁移。
 - pull 诊断（LSP 3.17）：`textDocument/diagnostic` 返回 full 报告；
   **opt-in**（`initializationOptions.zpte.pullDiagnostics: true`，默认关）——
   client 12 随能力声明自动注册 pull，与 push 双开在同文档可能重复展示。
