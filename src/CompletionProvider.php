@@ -15,6 +15,12 @@ class ZpteLsp_CompletionProvider
 {
     /** @var ZpteLsp_LanguageData */
     private $data;
+    /** @var ZpteLsp_StructureScanner|null 结构扫描器（initialize 注入） */
+    private $scanner;
+    /** @var string 模板根目录（空串 = 未配置，仅本文件块名可补） */
+    private $tplDir;
+    /** @var ZpteLsp_DefinitionProvider|null extends 链解析（initialize 注入） */
+    private $definition;
 
     /**
      * @param ZpteLsp_LanguageData $data 语言数据
@@ -22,6 +28,21 @@ class ZpteLsp_CompletionProvider
     public function __construct($data)
     {
         $this->data = $data;
+    }
+
+    /**
+     * initialize 注入协作者（tplDir/definition 此时才就绪）
+     *
+     * @param ZpteLsp_StructureScanner $scanner 结构扫描器
+     * @param string $tplDir 模板根目录
+     * @param ZpteLsp_DefinitionProvider $definition 路径解析
+     * @return void
+     */
+    public function configure($scanner, $tplDir, $definition)
+    {
+        $this->scanner = $scanner;
+        $this->tplDir = rtrim((string)$tplDir, "/\\");
+        $this->definition = $definition;
     }
 
     /**
@@ -33,6 +54,12 @@ class ZpteLsp_CompletionProvider
      */
     public function complete($doc, $position)
     {
+        // name=" 值上下文优先于 getContext 判定（引号内光标不一定落在
+        // logic 上下文；该探测自持扫描，与 getContext 独立）
+        $items = $this->nameAttrItems($doc, $position);
+        if (count($items) > 0) {
+            return $items;
+        }
         $context = $this->data->getContext($doc, $position);
         if ($context['kind'] === 'logic') {
             $items = $this->isTypeItems($doc, $position, $context['body']);
@@ -207,6 +234,301 @@ class ZpteLsp_CompletionProvider
             $items[] = $item;
         }
         return $items;
+    }
+
+    /**
+     * name=" 值上下文补全（block / macro / call 属性值）
+     *
+     * block → 本文档块名 + extends 链祖先块名（覆盖点提示）；
+     * macro/call → tplDir 全部宏定义名。
+     *
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @param array $position 光标位置
+     * @return array（上下文不匹配时为空数组）
+     */
+    private function nameAttrItems($doc, $position)
+    {
+        if ($this->scanner === null) {
+            return array();
+        }
+        $text = $doc->getText();
+        $offset = $doc->positionToOffset($position);
+        $scan = $this->scanner->scanDocument($text);
+        $regions = $this->scanner->collectLiteralRegions($scan['tags'], strlen($text));
+        $logicRightLen = strlen($this->data->getLogicRight());
+
+        foreach ($scan['tags'] as $tag) {
+            if (ZpteLsp_SemanticTokensProvider::offsetInRegions($tag['start'], $regions)) {
+                continue;
+            }
+            if ($tag['isClose'] || $offset < $tag['start'] || $offset >= $tag['end']) {
+                continue;
+            }
+            $name = ltrim($tag['name'], '/');
+            if (!in_array($name, array('block', 'macro', 'call'), true)) {
+                continue;
+            }
+            $bodyStart = $tag['nameEnd'];
+            $bodyEnd = $tag['end'] - $logicRightLen;
+            $limit = min($offset, $bodyEnd);
+            if ($limit <= $bodyStart) {
+                continue;
+            }
+            $bodyToCursor = substr($text, $bodyStart, $limit - $bodyStart);
+            if (!preg_match('/\bname\s*=\s*(["\'])/', $bodyToCursor, $m, PREG_OFFSET_CAPTURE)) {
+                continue;
+            }
+            $quoteOpen = $bodyStart + $m[1][1];
+            $quote = $m[1][0];
+            $closeIdx = strpos($text, $quote, $quoteOpen + 1);
+            // 已越过闭合引号 = 值已写完，不补全
+            if ($closeIdx !== false && $closeIdx < $offset) {
+                continue;
+            }
+            $typedStart = $quoteOpen + 1;
+            if ($offset < $typedStart) {
+                continue;
+            }
+            $typed = substr($text, $typedStart, $offset - $typedStart);
+            if (strpos($typed, "\n") !== false) {
+                continue;
+            }
+            $replaceRange = array(
+                'start' => $doc->offsetToPosition($typedStart),
+                'end' => $position,
+            );
+            if ($name === 'block') {
+                $items = $this->blockSuggestions($doc, $text);
+            } else {
+                $items = $this->macroSuggestions();
+            }
+            foreach ($items as &$item) {
+                $item['textEdit'] = array('range' => $replaceRange, 'newText' => $item['label']);
+            }
+            unset($item);
+            return array_slice($items, 0, 100);
+        }
+        return array();
+    }
+
+    /**
+     * block 名建议：本文档块名（优先）+ extends 链祖先块名
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @param string $text 文档全文（虚拟文档磁盘无文件：extends 从内存文本解析）
+     * @return array CompletionItem[]
+     */
+    private function blockSuggestions($doc, $text)
+    {
+        $out = array();
+        $seen = array();
+        $text = $doc->getText();
+        $scan = $this->scanner->scanDocument($text);
+        // 本文档块名
+        foreach ($scan['tags'] as $tag) {
+            if ($tag['isClose'] || ltrim($tag['name'], '/') !== 'block') {
+                continue;
+            }
+            $val = $this->nameValue($text, $tag);
+            if ($val !== null && !isset($seen[$val])) {
+                $seen[$val] = true;
+                $out[] = array('label' => $val, 'kind' => 5, 'detail' => '本模板块', 'insertText' => $val, 'sortText' => '0' . $val);
+            }
+        }
+        // extends 链祖先块名（覆盖点提示）
+        foreach ($this->ancestorBlockNames($doc->getUri(), $text) as $entry) {
+            if (!isset($seen[$entry['label']])) {
+                $seen[$entry['label']] = true;
+                $out[] = $entry;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * extends 图祖先逐级块名（tplDir 限定；环/深度守卫 64）
+     *
+     * 虚拟文档（didOpen 未落盘）磁盘 extends 图无键：第一父级从内存文本
+     * 解析，后续层级再走磁盘 extends 图。
+     *
+     * @param string $uri 当前文档 uri
+     * @param string $docText 当前文档全文
+     * @return array {label,kind,detail,insertText,sortText}[]（由近及远）
+     */
+    private function ancestorBlockNames($uri, $docText)
+    {
+        $out = array();
+        if ($this->tplDir === '' || $this->definition === null) {
+            return $out;
+        }
+        $logicRightLen = strlen($this->data->getLogicRight());
+        $files = $this->templateFiles();
+        $extendsOf = array();
+        foreach ($files as $path) {
+            $text = @file_get_contents($path);
+            if ($text === false) {
+                continue;
+            }
+            $scan = $this->scanner->scanDocument($text);
+            foreach ($scan['tags'] as $tag) {
+                if (ltrim($tag['name'], '/') === 'extends') {
+                    $arg = ZpteLsp_DocumentLinkProvider::parsePathArg($text, $tag, $logicRightLen);
+                    if ($arg !== null) {
+                        $resolved = $this->definition->resolvePath($arg['path']);
+                        if ($resolved !== null) {
+                            $extendsOf[$path] = $resolved;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        // 第一父级：优先内存文本（虚拟文档），其次磁盘 extends 图
+        $cursor = null;
+        $docScan = $this->scanner->scanDocument($docText);
+        foreach ($docScan['tags'] as $tag) {
+            if (ltrim($tag['name'], '/') === 'extends') {
+                $arg = ZpteLsp_DocumentLinkProvider::parsePathArg($docText, $tag, $logicRightLen);
+                if ($arg !== null) {
+                    $resolved = $this->definition->resolvePath($arg['path']);
+                    if ($resolved !== null) {
+                        $cursor = $resolved;
+                    }
+                }
+                break;
+            }
+        }
+        if ($cursor === null) {
+            $currentPath = str_replace('\\', '/', $this->uriToPath($uri));
+            if (isset($extendsOf[$currentPath])) {
+                $cursor = $extendsOf[$currentPath];
+            }
+        }
+        $depth = 0;
+        $seen = array();
+        while ($cursor !== null && $depth < 64) {
+            $depth += 1;
+            $text = @file_get_contents($cursor);
+            if ($text === false) {
+                continue;
+            }
+            $scan = $this->scanner->scanDocument($text);
+            $base = basename($cursor);
+            foreach ($scan['tags'] as $tag) {
+                if ($tag['isClose'] || ltrim($tag['name'], '/') !== 'block') {
+                    continue;
+                }
+                $val = $this->nameValue($text, $tag);
+                if ($val !== null && !isset($seen[$val])) {
+                    $seen[$val] = true;
+                    $out[] = array(
+                        'label' => $val,
+                        'kind' => 5, // Field
+                        'detail' => '父模板块（' . $base . '，第 ' . ($this->lineOf($text, $tag['start']) + 1) . ' 行）',
+                        'insertText' => $val,
+                        'sortText' => str_pad((string)$depth, 2, '0', STR_PAD_LEFT) . $val,
+                    );
+                }
+            }
+            $cursor = isset($extendsOf[$cursor]) ? $extendsOf[$cursor] : null;
+        }
+        return $out;
+    }
+
+    /**
+     * 宏名建议：tplDir 全部 macro 定义名（全局）
+     * @return array CompletionItem[]
+     */
+    private function macroSuggestions()
+    {
+        $out = array();
+        $seen = array();
+        if ($this->tplDir === '') {
+            return $out;
+        }
+        foreach ($this->templateFiles() as $path) {
+            $text = @file_get_contents($path);
+            if ($text === false) {
+                continue;
+            }
+            $scan = $this->scanner->scanDocument($text);
+            foreach ($scan['tags'] as $tag) {
+                if ($tag['isClose'] || ltrim($tag['name'], '/') !== 'macro') {
+                    continue;
+                }
+                $val = $this->nameValue($text, $tag);
+                if ($val !== null && !isset($seen[$val])) {
+                    $seen[$val] = true;
+                    $out[] = array(
+                        'label' => $val,
+                        'kind' => 5, // Field
+                        'detail' => '宏（' . basename($path) . '）',
+                        'insertText' => $val,
+                        'sortText' => '1' . $val,
+                    );
+                }
+            }
+        }
+        return $out;
+    }
+
+    /** 标签 body 内 name 属性值（无区间） */
+    private function nameValue($text, $tag)
+    {
+        $bodyStart = $tag['nameEnd'];
+        $bodyEnd = $tag['end'] - strlen($this->data->getLogicRight());
+        if ($bodyEnd <= $bodyStart) {
+            return null;
+        }
+        $body = substr($text, $bodyStart, $bodyEnd - $bodyStart);
+        if (!preg_match('/\bname\s*=\s*(["\'])([^"\']+)\1/', $body, $m)) {
+            return null;
+        }
+        return $m[2];
+    }
+
+    /** 文件系统路径 → 绝对路径（uri 反解，tplDir 相对归一） */
+    private function uriToPath($uri)
+    {
+        $path = (string)$uri;
+        if (strpos($path, 'file://') === 0) {
+            $path = substr($path, 7);
+        }
+        return $path;
+    }
+
+    /** 偏移 → 0 基行号（LF 计数） */
+    private function lineOf($text, $offset)
+    {
+        return substr_count(substr($text, 0, $offset), "\n");
+    }
+
+    /** tplDir 全部模板文件（path => path；上限 2000；与 LS 其他 provider 同口径） */
+    private function templateFiles()
+    {
+        $out = array();
+        if ($this->tplDir === '' || !is_dir($this->tplDir)) {
+            return $out;
+        }
+        $count = 0;
+        $it = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($this->tplDir, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::LEAVES_ONLY
+        );
+        foreach ($it as $file) {
+            if (!$file->isFile() || $count >= 2000) {
+                continue;
+            }
+            $fname = $file->getFilename();
+            $ext = strtolower(pathinfo($fname, PATHINFO_EXTENSION));
+            $isZpte = ($ext === 'zpte') || (strpos($fname, '.zpte.') !== false);
+            if (!$isZpte && !in_array($ext, array('htm', 'html'), true)) {
+                continue;
+            }
+            $count += 1;
+            $path = str_replace('\\', '/', $file->getPathname());
+            $out[$path] = $path;
+        }
+        return $out;
     }
 
     /**
