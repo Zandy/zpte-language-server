@@ -476,13 +476,13 @@ check('serverInfo.name = zpte-language-server', isset($initResp['result']['serve
     && $initResp['result']['serverInfo']['name'] === 'zpte-language-server');
 check('serverInfo.version = 0.5.0', isset($initResp['result']['serverInfo']['version'])
     && $initResp['result']['serverInfo']['version'] === '0.5.0');
-check('semanticTokensProvider：图例（含 declaration 修饰符）+ full 声明',
+check('semanticTokensProvider：图例（含 declaration 修饰符）+ full/range 声明',
     isset($caps['semanticTokensProvider']['legend']['tokenTypes'])
     && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal', 'keyword')
     && isset($caps['semanticTokensProvider']['legend']['tokenModifiers'])
     && $caps['semanticTokensProvider']['legend']['tokenModifiers'] === array('declaration')
     && $caps['semanticTokensProvider']['full'] === true
-    && !array_key_exists('range', $caps['semanticTokensProvider']),
+    && isset($caps['semanticTokensProvider']['range']) && $caps['semanticTokensProvider']['range'] === true,
     json_encode(isset($caps['semanticTokensProvider']) ? $caps['semanticTokensProvider'] : null, JSON_UNESCAPED_UNICODE));
 
 /* ------------------------------ 2. 分帧 + 诊断推送 ------------------------------ */
@@ -1352,6 +1352,126 @@ if ($resp !== null && isset($resp['result']['data'])) {
     }
 }
 check('macro 定义名（directive token）携带 declaration 修饰符位', $declOk);
+
+
+/* ------------------------------ 25. completion：name= 值上下文 ------------------------------ */
+
+echo "\n[25] completion：block/macro name= 值补全（继承链 + tplDir 宏）\n";
+file_put_contents($tmpDir . '/base_r.htm', '<!--{block name="title"}-->T<!--{/block}--><!--{block name="footer"}-->F<!--{/block}-->');
+file_put_contents($tmpDir . '/macros_r.htm', '<!--{macro name="hero"}-->H<!--{/macro}--><!--{macro name="foot"}-->F<!--{/macro}-->');
+// 打开未写完的 block name="（光标在引号后）：应补出祖先 base_r 的块名
+$docNameC = docUri($tmpDir, 'name-complete.htm');
+$client->send(didOpen($docNameC, "<!--{extends base_r.htm}-->\n<!--{block name=\"\"}-->X<!--{/block}-->"));
+$client->drainDiagnostics($docNameC);
+// 光标定位到 name="" 两个引号之间：行 1（0 基），`<!--{block name="` = 17 字符 → char 17
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 80, 'method' => 'textDocument/completion',
+    'params' => array(
+        'textDocument' => array('uri' => $docNameC),
+        'position' => array('line' => 1, 'character' => 17),
+    ),
+));
+$resp = $client->waitResponse(80);
+$items = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$labels = array();
+foreach ($items as $it) {
+    $labels[] = $it['label'];
+}
+check('block name= 补全命中祖先链块名（title/footer）',
+    in_array('title', $labels, true) && in_array('footer', $labels, true),
+    json_encode($items, JSON_UNESCAPED_UNICODE));
+$detailHit = false;
+foreach ($items as $it) {
+    if ($it['label'] === 'title' && strpos($it['detail'], '父模板块') !== false) {
+        $detailHit = true;
+    }
+}
+check('祖先块名条目携带「父模板块」来源 detail', $detailHit);
+
+// call name= 补全 → tplDir 宏名（macros_r.htm 的 hero/foot）
+$docCall = docUri($tmpDir, 'call_r.htm');
+file_put_contents($tmpDir . '/call_r.htm', '<!--{call name=""}-->');
+$client->send(didOpen($docCall, '<!--{call name=""}-->'));
+$client->drainDiagnostics($docCall);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 81, 'method' => 'textDocument/completion',
+    'params' => array(
+        'textDocument' => array('uri' => $docCall),
+        'position' => array('line' => 0, 'character' => 16),
+    ),
+));
+$resp = $client->waitResponse(81);
+$items = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$labels = array();
+foreach ($items as $it) {
+    $labels[] = $it['label'];
+}
+check('call name= 补全命中 tplDir 宏名（hero/foot）',
+    in_array('hero', $labels, true) && in_array('foot', $labels, true),
+    json_encode($items, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 26. pull 诊断 ------------------------------ */
+
+echo "\n[26] textDocument/diagnostic（LSP 3.17 pull 模式）\n";
+$docPD = docUri($tmpDir, 'pull-diag.htm');
+$client->send(didOpen($docPD, "<!--{if \$x}-->未闭合"));
+$client->drainDiagnostics($docPD);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 82, 'method' => 'textDocument/diagnostic',
+    'params' => array('textDocument' => array('uri' => $docPD)),
+));
+$resp = $client->waitResponse(82);
+$report = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('pull 诊断返回 full 报告且 items 非空（结构错误在列）',
+    isset($report['kind']) && $report['kind'] === 'full' && count($report['items']) >= 1
+    && strpos(json_encode($report['items'], JSON_UNESCAPED_UNICODE), '未闭合') !== false,
+    json_encode($report, JSON_UNESCAPED_UNICODE));
+// 合法模板 → items 空
+$client->send(didOpen($docPD, "OK 文本"));
+$client->drainDiagnostics($docPD);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 83, 'method' => 'textDocument/diagnostic',
+    'params' => array('textDocument' => array('uri' => $docPD)),
+));
+$resp = $client->waitResponse(83);
+$report = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('合法模板 pull 诊断 items 为空', isset($report['kind']) && $report['kind'] === 'full' && $report['items'] === array(),
+    json_encode($report, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 27. semanticTokens/range ------------------------------ */
+
+echo "\n[27] semanticTokens/range（行区间子集）\n";
+$docRT = docUri($tmpDir, 'range-token.htm');
+$client->send(didOpen($docRT, "<!--{if \$a}-->L1<!--{/if}-->\n<!--{if \$b}-->L2<!--{/if}-->"));
+$client->drainDiagnostics($docRT);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 84, 'method' => 'textDocument/semanticTokens/full',
+    'params' => array('textDocument' => array('uri' => $docRT)),
+));
+$resp = $client->waitResponse(84);
+$full = ($resp !== null && isset($resp['result']['data'])) ? $resp['result']['data'] : array();
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 85, 'method' => 'textDocument/semanticTokens/range',
+    'params' => array(
+        'textDocument' => array('uri' => $docRT),
+        'range' => array('start' => array('line' => 0, 'character' => 0), 'end' => array('line' => 0, 'character' => 30)),
+    ),
+));
+$resp = $client->waitResponse(85);
+$ranged = ($resp !== null && isset($resp['result']['data'])) ? $resp['result']['data'] : array();
+// 解码 range 结果行号（应全为 deltaLine 0 或首行绝对 0——只含第 0 行 token）
+$rLine = 0;
+$onlyLine0 = true;
+for ($i = 0; $i + 4 < count($ranged); $i += 5) {
+    if ($ranged[$i] === 0) { /* 同行 */ } else { $rLine += $ranged[$i]; }
+    if ($rLine !== 0) { $onlyLine0 = false; }
+}
+check('range 结果只含请求行区间的 token（第 0 行）',
+    count($ranged) > 0 && count($ranged) < count($full) && $onlyLine0,
+    'full=' . count($full) . ' range=' . count($ranged));
+check('range 结果 = 第 0 行 token 集（每行 if+关闭 2 token）',
+    count($ranged) / 5 === 2,
+    'full 段数=' . (count($full) / 5) . ' range 段数=' . (count($ranged) / 5));
 
 
 /* ------------------------------ 11. shutdown → exit ------------------------------ */

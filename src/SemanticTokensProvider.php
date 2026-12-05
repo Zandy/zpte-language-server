@@ -72,6 +72,44 @@ class ZpteLsp_SemanticTokensProvider
      */
     public function tokensFor($doc)
     {
+        return array('data' => $this->encode($this->entriesFor($doc)));
+    }
+
+    /**
+     * 语义 token（range 请求：仅返回与行区间相交的 token）
+     *
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @param array $range LSP Range {start:{line,character}, end:{line,character}}
+     * @return array {data:int[]}
+     */
+    public function tokensForRange($doc, $range)
+    {
+        $startLine = isset($range['start']['line']) ? (int)$range['start']['line'] : 0;
+        $endLine = isset($range['end']['line']) ? (int)$range['end']['line'] : $startLine;
+        $spans = $this->spansFor($doc);
+        $entries = array();
+        foreach ($spans as $span) {
+            $startPos = $doc->offsetToPosition($span['start']);
+            $endPos = $doc->offsetToPosition($span['end']);
+            // 相交判定：span 行区间与请求行区间有交集
+            if ($endPos['line'] < $startLine || $startPos['line'] > $endLine) {
+                continue;
+            }
+            $this->pushSpan(
+                $entries,
+                $doc,
+                $span['start'],
+                $span['end'],
+                self::typeIndex($span['type']),
+                isset($span['mods']) ? $span['mods'] : 0
+            );
+        }
+        return array('data' => $this->encode($entries));
+    }
+
+    /** 全部候选 span（tokensFor/tokensForRange 共用） */
+    private function spansFor($doc)
+    {
         $text = $doc->getText();
         $scan = $this->scanner->scanDocument($text);
         $textLength = strlen($text);
@@ -125,10 +163,16 @@ class ZpteLsp_SemanticTokensProvider
             $this->addOutputBody($spans, $text, $output);
         }
 
-        // 4) 排序（起点升序、同点长者优先）后按行拆分、delta 编码
+        // 排序（起点升序、同点长者优先）
         usort($spans, array($this, 'compareSpans'));
+        return $spans;
+    }
+
+    /** span → 按行拆分的 LSP 条目（tokensFor 全量路径） */
+    private function entriesFor($doc)
+    {
         $entries = array();
-        foreach ($spans as $span) {
+        foreach ($this->spansFor($doc) as $span) {
             $this->pushSpan(
                 $entries,
                 $doc,
@@ -138,7 +182,7 @@ class ZpteLsp_SemanticTokensProvider
                 isset($span['mods']) ? $span['mods'] : 0
             );
         }
-        return array('data' => $this->encode($entries));
+        return $entries;
     }
 
     /** @return int 类型名 → 图例下标 */

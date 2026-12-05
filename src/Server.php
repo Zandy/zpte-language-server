@@ -183,6 +183,9 @@ class ZpteLsp_Server
                 case 'textDocument/semanticTokens/full':
                     $this->sendResponse($id, $this->handlers->semanticTokensFull($params));
                     return;
+                case 'textDocument/semanticTokens/range':
+                    $this->sendResponse($id, $this->handlers->semanticTokensRange($params));
+                    return;
                 case 'textDocument/documentLink':
                     $this->sendResponse($id, $this->handlers->documentLink($params));
                     return;
@@ -194,6 +197,9 @@ class ZpteLsp_Server
                     return;
                 case 'textDocument/references':
                     $this->sendResponse($id, $this->handlers->references($params));
+                    return;
+                case 'textDocument/diagnostic':
+                    $this->sendResponse($id, $this->handlers->diagnostic($params));
                     return;
                 case 'documentLink/resolve':
                     $this->sendResponse($id, $this->handlers->documentLinkResolve($params));

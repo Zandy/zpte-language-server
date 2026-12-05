@@ -131,6 +131,10 @@ class ZpteLsp_Handlers
         $this->inlayHint = new ZpteLsp_InlayHintProvider($this->tplDir, $this->definition, $this->scanner, $this->data);
         $this->rename = new ZpteLsp_RenameProvider($this->tplDir, $this->data, $this->scanner, $this->definition);
         $this->references = new ZpteLsp_ReferencesProvider($this->tplDir, $this->data, $this->scanner, $this->definition);
+        // 补全器协作者此时才就绪（name= 值补全需要 tplDir + extends 链解析）
+        if ($this->completion !== null) {
+            $this->completion->configure($this->scanner, $this->tplDir, $this->definition);
+        }
         $this->initialized = true;
 
         $capabilities = array(
@@ -156,12 +160,18 @@ class ZpteLsp_Handlers
             'documentFormattingProvider' => true,
             'renameProvider' => array('prepareProvider' => true),
             'referencesProvider' => true,
-            // 语义着色（full 请求；与 client 侧 TextMate 叠加）
+            // 语义着色（full + range 请求；与 client 侧 TextMate 叠加）
             'semanticTokensProvider' => array(
                 'legend' => $this->semanticTokens !== null
                     ? $this->semanticTokens->legend()
                     : array('tokenTypes' => array(), 'tokenModifiers' => array()),
                 'full' => true,
+                'range' => true,
+            ),
+            // 拉取诊断（LSP 3.17 pull 模式；与 push 双轨并存）
+            'diagnosticProvider' => array(
+                'interFileDependencies' => false,
+                'workspaceDiagnostics' => false,
             ),
         );
 
@@ -323,6 +333,21 @@ class ZpteLsp_Handlers
             return null;
         }
         return $this->semanticTokens->tokensFor($doc);
+    }
+
+    /**
+     * textDocument/semanticTokens/range（行区间子集）
+     * @param array $params
+     * @return array {data:int[]}
+     */
+    public function semanticTokensRange($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null || $this->semanticTokens === null) {
+            return array('data' => array());
+        }
+        $range = isset($params['range']) && is_array($params['range']) ? $params['range'] : array();
+        return $this->semanticTokens->tokensForRange($doc, $range);
     }
 
     /**
@@ -494,21 +519,42 @@ class ZpteLsp_Handlers
         if ($doc === null) {
             return;
         }
-        $items = array();
-        if ($this->bridge !== null) {
-            $items = $this->bridge->validate($doc->getText());
-        }
-        $diagnostics = $this->bridge !== null
-            ? $this->bridge->toLspDiagnostics($doc, $items)
-            : array();
         $params = array(
             'uri' => $uri,
-            'diagnostics' => $diagnostics,
+            'diagnostics' => $this->buildDiagnostics($doc),
         );
         if ($doc->getVersion() !== null) {
             $params['version'] = $doc->getVersion();
         }
         $this->sendNotify('textDocument/publishDiagnostics', $params);
+    }
+
+    /**
+     * 计算文档诊断（push/pull 两模式共用）
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @return array LSP Diagnostic[]
+     */
+    private function buildDiagnostics($doc)
+    {
+        if ($this->bridge === null) {
+            return array();
+        }
+        $items = $this->bridge->validate($doc->getText());
+        return $this->bridge->toLspDiagnostics($doc, $items);
+    }
+
+    /**
+     * textDocument/diagnostic（LSP 3.17 pull 模式：客户端按需拉取）
+     * @param array $params
+     * @return array FullDocumentDiagnosticReport {kind:'full', items}
+     */
+    public function diagnostic($params)
+    {
+        $doc = $this->docFor($params);
+        if ($doc === null) {
+            return array('kind' => 'full', 'items' => array());
+        }
+        return array('kind' => 'full', 'items' => $this->buildDiagnostics($doc));
     }
 
     /**
