@@ -68,7 +68,7 @@ LSP client 以子进程方式启动它，通过 stdIO（`Content-Length` 帧头 
 | `workspace/symbol` | ✓ | tplDir 模板 / block / 宏大纲（query 不区分大小写包含匹配，上限 500） |
 | `textDocument/signatureHelp` | ✓ | 过滤器签名（`|name:默认参数`，输入未完成按前缀命中）+ 指令签名（syntax） |
 | `textDocument/inlayHint` | ✓ | include 路径自动补 .htm 的解析结果行内提示 |
-| `textDocument/semanticTokens/full` | ✓ | 定界符感知语义着色（与 client 侧 TextMate 叠加）。图例 `directive / directiveClose / output / filter / string / comment-literal / keyword`（`as`/`with` 关键字）（与 zpte-vscode TOKEN_TYPES 严格一致），无修饰符；literal 保护区内容透传不产 token；delta 编码（区间按行拆分、互不重叠） |
+| `textDocument/semanticTokens/full` | ✓ | 定界符感知语义着色（与 client 侧 TextMate 叠加）。图例 `directive / directiveClose / output / filter / string / comment-literal / keyword`（`as`/`with` 关键字），修饰符 `declaration`（0.5.0：块/宏定义名）；literal 保护区内容透传不产 token；delta 编码（区间按行拆分、互不重叠） |
 
 支持语言：`zpte`、`html`。
 
