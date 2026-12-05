@@ -476,13 +476,14 @@ check('serverInfo.name = zpte-language-server', isset($initResp['result']['serve
     && $initResp['result']['serverInfo']['name'] === 'zpte-language-server');
 check('serverInfo.version = 0.5.0', isset($initResp['result']['serverInfo']['version'])
     && $initResp['result']['serverInfo']['version'] === '0.5.0');
-check('semanticTokensProvider：图例（含 declaration 修饰符）+ full/range 声明',
+check('semanticTokensProvider：图例（含 declaration 修饰符）+ full/range 声明；pull 默认关（opt-in）',
     isset($caps['semanticTokensProvider']['legend']['tokenTypes'])
     && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal', 'keyword')
     && isset($caps['semanticTokensProvider']['legend']['tokenModifiers'])
     && $caps['semanticTokensProvider']['legend']['tokenModifiers'] === array('declaration')
     && $caps['semanticTokensProvider']['full'] === true
-    && isset($caps['semanticTokensProvider']['range']) && $caps['semanticTokensProvider']['range'] === true,
+    && isset($caps['semanticTokensProvider']['range']) && $caps['semanticTokensProvider']['range'] === true
+    && !isset($caps['diagnosticProvider']),
     json_encode(isset($caps['semanticTokensProvider']) ? $caps['semanticTokensProvider'] : null, JSON_UNESCAPED_UNICODE));
 
 /* ------------------------------ 2. 分帧 + 诊断推送 ------------------------------ */

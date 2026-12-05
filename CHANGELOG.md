@@ -20,8 +20,9 @@
 - completion 增强：`name="` 值上下文补全——block 补本文档 + extends 链祖先
   块名（覆盖点提示，虚拟文档从内存文本解析第一父级）；macro/call 补
   tplDir 全部宏定义名（属性形态 `name=`，对齐引擎宏语法）。
-- pull 诊断（LSP 3.17）：`textDocument/diagnostic` 返回 full 报告，
-  与 push 双轨；能力声明 `diagnosticProvider`。
+- pull 诊断（LSP 3.17）：`textDocument/diagnostic` 返回 full 报告；
+  **opt-in**（`initializationOptions.zpte.pullDiagnostics: true`，默认关）——
+  client 12 随能力声明自动注册 pull，与 push 双开在同文档可能重复展示。
 - semanticTokens/range：行区间子集（spans 按行相交过滤后编码）。
 - 修复：documentLink/inlay/rename 路径参数偏移差一（name 后前导空白被吞）；
   RenameProvider 符号链接路径规范化（macOS /var → /private/var）；

@@ -55,6 +55,8 @@ class ZpteLsp_Handlers
     private $tplDir = '';
     /** @var bool initialize 已处理 */
     private $initialized = false;
+    /** @var bool pull 诊断是否启用（initializationOptions.zpte.pullDiagnostics，默认关） */
+    private $pullDiagnostics = false;
     /** @var bool shutdown 已请求 */
     private $shutdownRequested = false;
     /** @var callable 通知发送器 function (string $method, array $params) */
@@ -119,6 +121,9 @@ class ZpteLsp_Handlers
         // 定界符配置（全部可选；空串/含 NUL 或换行的值拒绝并回退引擎默认）。
         // 边界：仅影响 LSP 自身的结构扫描 / 补全 / 悬停 / 语义着色判定；
         // 诊断始终走引擎自身常量（Template.php 顶部可预定义），结果反映引擎真实配置。
+        // pull 诊断 opt-in（默认关）：client 12 会随能力声明自动注册 pull——
+        // 与 push 双开在同文档可能重复展示；需要 pull 的客户端显式开启
+        $this->pullDiagnostics = isset($zpteOptions['pullDiagnostics']) && $zpteOptions['pullDiagnostics'] === true;
         if ($this->data !== null && isset($zpteOptions['delimiters']) && is_array($zpteOptions['delimiters'])) {
             $this->data->applyDelimiters($zpteOptions['delimiters']);
             $this->log('定界符配置生效：logic ' . $this->data->getLogicLeft() . ' … ' . $this->data->getLogicRight()
@@ -168,12 +173,15 @@ class ZpteLsp_Handlers
                 'full' => true,
                 'range' => true,
             ),
-            // 拉取诊断（LSP 3.17 pull 模式；与 push 双轨并存）
-            'diagnosticProvider' => array(
+        );
+        if ($this->pullDiagnostics) {
+            // 拉取诊断（LSP 3.17 pull 模式）——opt-in：与 push 双开在同文档
+            // 可能重复展示（client 随能力声明自动注册 pull）
+            $capabilities['diagnosticProvider'] = array(
                 'interFileDependencies' => false,
                 'workspaceDiagnostics' => false,
-            ),
-        );
+            );
+        }
 
         return array(
             'capabilities' => $capabilities,
