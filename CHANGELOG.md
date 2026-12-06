@@ -2,6 +2,20 @@
 
 ## 未发布
 
+### v1.19.0 语法补全（CompletionProvider，语言数据 0.4.1）
+
+- `{|` 函数输出补全：`{|con` → 常用 PHP 函数清单（constant/getcwd/
+  phpversion/json_encode 等 16 项，高频子集——引擎允许任意 callable）；
+  链段（`{|func|` 后）衔接过滤器补全（单 `|` 时不出过滤器噪音）；
+- ICU 补全两级：`{$expr, ` → plural/select 操作关键字；`{$expr, plural, `
+  → 分支类别（=0/one/two/few/many/other，other 兜底置顶）；
+- StructureScanner：`{|` 形态进入 output 识别（looksLikeOutput/Form
+  首字符类加 |）；ICU 块引号感知深度平衡扫描（scanIcuBalancedEnd，
+  语义对齐引擎 scanIcuBodyEnd——嵌套分支不再提前截断）；
+- 实测：{|}/ICU op/ICU 类别/过滤器/含逗号 expression/select 词类别
+  六场景全对（含 `{$obj->m(1,2)|js}` 的逗号 expression 无误判）。
+
+## 0.4.0 — 2026-12-05
 - 语言数据 0.4.0（`data/zpte.json`）：收录引擎 v1.19.0 语法面——
   新指令 component / slot / embed / debug-bar（插件标注）；
   新过滤器 map / filter / reduce / sort / column / plural / constant；
