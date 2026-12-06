@@ -2,6 +2,22 @@
 
 ## 未发布
 
+### 0.4.2——semanticTokens 细分与组件跳转
+
+- semanticTokens：ICU 块专属细分（`{$expr, plural|select, 分支}`——
+  表达式 output、操作关键字与分支类别（=0/one/…/other）keyword、
+  分支体 output 且字符串 string；嵌套分支不重复着色）；`{|` 函数
+  输出形态首段函数名着 filter（链段照常）；
+- StructureScanner：ICU 输出加 `icu` 标记（细分着色的单一真源）；
+- textDocument/definition：`component name="x.htm"` 属性值跳转到
+  组件模板（光标落属性值内才触发；闭合标签不误跳；template/include
+  首参数跳转回归无损）；
+- 实测：ICU 细分 8 token 着色全对（含引号内逗号的表达式段）、
+  `{|strtoupper:'ab'}` 函数 filter + 参数 string、跳转五场景全对。
+
+## 未发布（前）
+
+### v1.19.0 语法补全（CompletionProvider，语言数据 0.4.1）
 ### v1.19.0 语法补全（CompletionProvider，语言数据 0.4.1）
 
 - `{|` 函数输出补全：`{|con` → 常用 PHP 函数清单（constant/getcwd/

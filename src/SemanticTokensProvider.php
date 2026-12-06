@@ -416,6 +416,16 @@ class ZpteLsp_SemanticTokensProvider
         $bodyStart = $output['bodyStart'];
         $bodyEnd = $output['bodyEnd'];
         $body = substr($text, $bodyStart, $bodyEnd - $bodyStart);
+        // v0.4.2：ICU 块（{$expr, plural|select, 分支}）走专属细分——
+        // 表达式 output / 操作关键字与分支类别 keyword
+        if (!empty($output['icu'])) {
+            $this->addIcuSpans($spans, $text, $bodyStart, $body);
+            return;
+        }
+        // v0.4.2：{| 函数输出形态（| 开头）——首段函数名着 filter，
+        // 链式过滤器段照常（既有分段逻辑对 {|func|filter 同样适用：
+        // 首个 | 分出的"值段"实为函数名，按 filter 着色）
+        $funcForm = (isset($body[0]) && $body[0] === '|');
         // 顶层分段：跟踪引号状态，记录每个分段在 body 内的起止
         $bounds = array();
         $inQuote = null;
@@ -446,8 +456,12 @@ class ZpteLsp_SemanticTokensProvider
             $absFrom = $bodyStart + $bound[0];
             $absTo = $bodyStart + $bound[1];
             if ($segIndex === 0) {
-                // 值段：字符串之外的连续片段着 output
-                $this->addExcludingStrings($spans, $text, $absFrom, $absTo, 'output');
+                // 值段：字符串之外的连续片段着 output；{| 形态首段为函数名
+                if ($funcForm) {
+                    $this->addExcludingStrings($spans, $text, $absFrom, $absTo, 'filter');
+                } else {
+                    $this->addExcludingStrings($spans, $text, $absFrom, $absTo, 'output');
+                }
                 continue;
             }
             // 过滤器段：段首过滤器名着 filter
@@ -460,6 +474,90 @@ class ZpteLsp_SemanticTokensProvider
                 $this->addStrings($spans, $text, $absFrom, $absTo);
             }
         }
+    }
+
+    /**
+     * ICU 块细分着色（v0.4.2）：
+     *   {$expr, plural, =0 {文本} one {文本} other {文本}}
+     * 表达式段 output；操作关键字（plural/select）与分支类别（=0/one/…/
+     * other）keyword；分支体引号感知深度扫描取配对，内部按既有规则
+     * （字符串 string、其余 output）着色。
+     */
+    private function addIcuSpans(&$spans, $text, $bodyStart, $body)
+    {
+        $len = strlen($body);
+        // 表达式段：引号感知找第一个顶层逗号（表达式可含引号内逗号）
+        $inQuote = null;
+        $exprEnd = $len;
+        for ($i = 0; $i < $len; $i++) {
+            $c = $body[$i];
+            if ($inQuote !== null) {
+                if ($c === '\\') { $i += 1; continue; }
+                if ($c === $inQuote) { $inQuote = null; }
+                continue;
+            }
+            if ($c === '"' || $c === "'") { $inQuote = $c; continue; }
+            if ($c === ',') { $exprEnd = $i; break; }
+        }
+        $this->addExcludingStrings($spans, $text, $bodyStart, $bodyStart + $exprEnd, 'output');
+        // 操作段与分支序列（正则全局扫描：类别 token 紧随 { 为分支起始）
+        $pattern = '/,\s*(plural|select)\b|([A-Za-z]+|=[\w-]+)\s*\{/';
+        if (preg_match_all($pattern, $body, $ms, PREG_OFFSET_CAPTURE, $exprEnd) === false) {
+            return;
+        }
+        $prevEnd = $exprEnd;
+        $count = count($ms[0]);
+        for ($k = 0; $k < $count; $k++) {
+            $mStart = $ms[0][$k][1];
+            // 分支体内出现的匹配（嵌套分支等）跳过——外层已整段着色
+            if ($mStart < $prevEnd) { continue; }
+            $mText = $ms[0][$k][0];
+            if (isset($ms[1][$k]) && $ms[1][$k][1] >= 0 && $ms[1][$k][0] !== '') {
+                // 操作关键字（plural/select）——PREG_OFFSET_CAPTURE 子组
+                // 偏移即 body 内绝对偏移
+                $opStart = $ms[1][$k][1];
+                $spans[] = array('start' => $bodyStart + $opStart, 'end' => $bodyStart + $opStart + strlen($ms[1][$k][0]), 'type' => 'keyword');
+            } else {
+                // 分支类别 token（=0 / one / other…）——组 2 捕获
+                $selStart = $ms[2][$k][1];
+                $spans[] = array('start' => $bodyStart + $selStart, 'end' => $bodyStart + $selStart + strlen($ms[2][$k][0]), 'type' => 'keyword');
+                // 分支体：从 { 起引号感知深度计数取配对 }
+                $braceStart = $mStart + strlen($mText) - 1;
+                $close = $this->icuBranchClose($body, $braceStart);
+                $bodyFrom = $bodyStart + $braceStart + 1;
+                $bodyTo = $bodyStart + ($close === -1 ? $len : $close);
+                if ($bodyTo > $bodyFrom) {
+                    $this->addExcludingStrings($spans, $text, $bodyFrom, $bodyTo, 'output');
+                }
+                if ($close === -1) {
+                    return;
+                }
+                $prevEnd = $close + 1;
+            }
+        }
+    }
+
+    /** ICU 分支体的配对 }：引号感知 { } 深度计数（对齐引擎 scanIcuBodyEnd 口径） */
+    private function icuBranchClose($body, $from)
+    {
+        $len = strlen($body);
+        $depth = 1;
+        $inQuote = null;
+        for ($i = $from + 1; $i < $len; $i++) {
+            $c = $body[$i];
+            if ($inQuote !== null) {
+                if ($c === '\\') { $i += 1; continue; }
+                if ($c === $inQuote) { $inQuote = null; }
+                continue;
+            }
+            if ($c === '"' || $c === "'") { $inQuote = $c; continue; }
+            if ($c === '{') { $depth += 1; continue; }
+            if ($c === '}') {
+                $depth -= 1;
+                if ($depth === 0) { return $i; }
+            }
+        }
+        return -1;
     }
 
     /**

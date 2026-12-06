@@ -63,16 +63,41 @@ class ZpteLsp_DefinitionProvider
         if ($offset > $tagClose + $lrLen || $offset < $tagOpen) {
             return null;
         }
-        $body = substr($text, $tagOpen + $llLen, $tagClose - ($tagOpen + $llLen));
+        $bodyStartAbs = $tagOpen + $llLen;
+        $body = substr($text, $bodyStartAbs, $tagClose - $bodyStartAbs);
         // 空白控制修饰符
         if (isset($body[0]) && $body[0] === '-') {
             $body = substr($body, 1);
+            $bodyStartAbs += 1;
         }
         // 解析「指令名 + 参数」
         if (!preg_match('/^([A-Za-z][A-Za-z0-9_-]*)\s+(.*)$/s', $body, $m)) {
             return null;
         }
         $name = $m[1];
+        if ($name === 'component') {
+            // v0.4.2：组件模板在 name="..." 属性（component.php 插件约定）——
+            // 光标落在属性值（含引号）内才触发跳转
+            if (preg_match('/\bname\s*=\s*(["\'])([^"\']+)\1/', $body, $am, PREG_OFFSET_CAPTURE) !== 1) {
+                return null;
+            }
+            $valFrom = $bodyStartAbs + $am[2][1];
+            $valTo = $valFrom + strlen($am[2][0]);
+            if ($offset < $valFrom - 1 || $offset > $valTo + 1) {
+                return null;
+            }
+            $compTarget = $this->resolvePath($am[2][0]);
+            if ($compTarget === null) {
+                return null;
+            }
+            return array(
+                'uri' => $this->pathToUri($compTarget),
+                'range' => array(
+                    'start' => array('line' => 0, 'character' => 0),
+                    'end' => array('line' => 0, 'character' => 0),
+                ),
+            );
+        }
         if (!in_array($name, $this->pathDirectives, true)) {
             return null;
         }

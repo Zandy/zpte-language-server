@@ -196,6 +196,7 @@ class ZpteLsp_StructureScanner
                         'end' => $closeIdx + strlen($varRight),
                         'bodyStart' => $vIdx + $vlLen,
                         'bodyEnd' => $closeIdx,
+                        'icu' => true, // v0.4.2：semanticTokens 的 ICU 细分着色用
                     );
                     $pos = $closeIdx + strlen($varRight);
                     continue;
