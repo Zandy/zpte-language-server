@@ -187,7 +187,9 @@ class ZpteLsp_Handlers
             'capabilities' => $capabilities,
             'serverInfo' => array(
                 'name' => 'zpte-language-server',
-                'version' => '0.5.0',
+                // 单一真源：随 Server::SERVER_VERSION（此前硬编码 0.5.0 与
+                // 常量漂移——0.6.0 起 e2e 断言随常量走）
+                'version' => ZpteLsp_Server::SERVER_VERSION,
             ),
         );
     }

@@ -14,7 +14,7 @@
 class ZpteLsp_Server
 {
     const SERVER_NAME = 'zpte-language-server';
-    const SERVER_VERSION = '0.5.0';
+    const SERVER_VERSION = '0.6.0';
 
     /** @var ZpteLsp_Handlers */
     private $handlers;

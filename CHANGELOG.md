@@ -1,43 +1,38 @@
 # 更新日志（zpte-language-server）
 
-## 未发布
+版本口径：`Server.php` 的 `SERVER_VERSION` 为 LSP 服务器版本（语义化，
+能力包升 MINOR）；`data/zpte.json` 的 `version` 为语言数据版本（独立
+计数，随语法面收录递增）——两者并行，节标题明确标注所属。
 
-### 0.4.2——semanticTokens 细分与组件跳转
+## 0.6.0 — 2026-12-07
 
-- semanticTokens：ICU 块专属细分（`{$expr, plural|select, 分支}`——
-  表达式 output、操作关键字与分支类别（=0/one/…/other）keyword、
-  分支体 output 且字符串 string；嵌套分支不重复着色）；`{|` 函数
-  输出形态首段函数名着 filter（链段照常）；
-- StructureScanner：ICU 输出加 `icu` 标记（细分着色的单一真源）；
-- textDocument/definition：`component name="x.htm"` 属性值跳转到
-  组件模板（光标落属性值内才触发；闭合标签不误跳；template/include
-  首参数跳转回归无损）；
-- 实测：ICU 细分 8 token 着色全对（含引号内逗号的表达式段）、
-  `{|strtoupper:'ab'}` 函数 filter + 参数 string、跳转五场景全对。
+引擎 v1.19.0 能力包（语言数据 0.4.1 → 0.4.2 配套）：
 
-## 未发布（前）
+- completion：`{|` 函数输出补全（高频 PHP callable 子集 16 项；链段
+  衔接过滤器补全，单 `|` 不出噪音）；ICU 两级补全（`{$expr, ` →
+  plural/select 操作关键字；操作段后 → 分支类别 =0/one/two/few/many/
+  other，other 兜底置顶）——六场景实测全对（含 `{$obj->m(1,2)|js}`
+  的逗号 expression 无 ICU 误判）；
+- StructureScanner：`{|` 形态进入 output 识别；ICU 块引号感知深度
+  平衡扫描（scanIcuBalancedEnd，语义对齐引擎 scanIcuBodyEnd——嵌套
+  分支不再提前截断）；ICU 输出带 `icu` 标记（细分的单一真源）；
+- semanticTokens：ICU 块专属细分（表达式 output；操作关键字与分支
+  类别 keyword；分支体 output 且字符串 string——引号感知深度配对，
+  嵌套分支不重复着色）；`{|` 函数输出形态首段函数名着 filter；
+- textDocument/definition：`component name="x.htm"` 属性值跳转到组件
+  模板（光标落属性值内才触发；闭合标签不误跳；template/include 首
+  参数跳转回归无损）；
+- 实测：补全六场景、ICU 细分 8 token（含引号内逗号表达式段）、跳转
+  五场景全对。
 
-### v1.19.0 语法补全（CompletionProvider，语言数据 0.4.1）
-### v1.19.0 语法补全（CompletionProvider，语言数据 0.4.1）
+## 语言数据 0.4.0 — 2026-12-06
 
-- `{|` 函数输出补全：`{|con` → 常用 PHP 函数清单（constant/getcwd/
-  phpversion/json_encode 等 16 项，高频子集——引擎允许任意 callable）；
-  链段（`{|func|` 后）衔接过滤器补全（单 `|` 时不出过滤器噪音）；
-- ICU 补全两级：`{$expr, ` → plural/select 操作关键字；`{$expr, plural, `
-  → 分支类别（=0/one/two/few/many/other，other 兜底置顶）；
-- StructureScanner：`{|` 形态进入 output 识别（looksLikeOutput/Form
-  首字符类加 |）；ICU 块引号感知深度平衡扫描（scanIcuBalancedEnd，
-  语义对齐引擎 scanIcuBodyEnd——嵌套分支不再提前截断）；
-- 实测：{|}/ICU op/ICU 类别/过滤器/含逗号 expression/select 词类别
-  六场景全对（含 `{$obj->m(1,2)|js}` 的逗号 expression 无误判）。
-
-## 0.4.0 — 2026-12-05
-- 语言数据 0.4.0（`data/zpte.json`）：收录引擎 v1.19.0 语法面——
-  新指令 component / slot / embed / debug-bar（插件标注）；
-  新过滤器 map / filter / reduce / sort / column / plural / constant；
-  for-else 悬停文案修正（v1.18「循环结束标记」旧语义 → v1.19 空态分支，
-  与 loop-else / foreach-else 统一）。`check-data.mjs` 与引擎一致
-  （指令 55 / 过滤器 39 / is 测试 11），e2e 93 用例全绿。
+- 收录引擎 v1.19.0 语法面：新指令 component / slot / embed / debug-bar
+  （插件标注）；新过滤器 map / filter / reduce / sort / column /
+  plural / constant；for-else 悬停文案修正（v1.18「循环结束标记」旧
+  语义 → v1.19 空态分支，与 loop-else / foreach-else 统一）；
+- `check-data.mjs` 与引擎一致（指令 55 / 过滤器 39 / is 测试 11），
+  e2e 93 用例全绿。
 
 ## 0.5.0 — 2026-12-05
 

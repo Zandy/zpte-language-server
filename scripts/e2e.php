@@ -474,8 +474,8 @@ check('textDocumentSync：openClose + 增量(2)', isset($caps['textDocumentSync'
     && isset($caps['textDocumentSync']['change']) && $caps['textDocumentSync']['change'] === 2);
 check('serverInfo.name = zpte-language-server', isset($initResp['result']['serverInfo']['name'])
     && $initResp['result']['serverInfo']['name'] === 'zpte-language-server');
-check('serverInfo.version = 0.5.0', isset($initResp['result']['serverInfo']['version'])
-    && $initResp['result']['serverInfo']['version'] === '0.5.0');
+check('serverInfo.version = 0.6.0', isset($initResp['result']['serverInfo']['version'])
+    && $initResp['result']['serverInfo']['version'] === '0.6.0');
 check('semanticTokensProvider：图例（含 declaration 修饰符）+ full/range 声明；pull 默认关（opt-in）',
     isset($caps['semanticTokensProvider']['legend']['tokenTypes'])
     && $caps['semanticTokensProvider']['legend']['tokenTypes'] === array('directive', 'directiveClose', 'output', 'filter', 'string', 'comment-literal', 'keyword')
