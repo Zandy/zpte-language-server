@@ -52,9 +52,59 @@ class ZpteLsp_StructureScanner
      * @param string $body 输出体候选
      * @return bool
      */
+    /**
+     * ICU 块配对扫描：从 bodyStart（$ 起）做引号感知的 { } 深度计数，
+     * 返回配对 } 的偏移（右定界符起点）；未闭合返回 false。
+     * 语义对齐引擎 scanIcuBodyEnd（含引号内 { } 不计数）。
+     */
+    private function scanIcuBalancedEnd($text, $bodyStart, $varRight)
+    {
+        $len = strlen($text);
+        $depth = 0;
+        $quote = null;
+        $i = $bodyStart;
+        $vrLen = strlen($varRight);
+        $vrFirst = $vrLen > 0 ? $varRight[0] : '}';
+        while ($i < $len) {
+            $ch = $text[$i];
+            if ($quote !== null) {
+                if ($ch === '\\') {
+                    $i += 2;
+                    continue;
+                }
+                if ($ch === $quote) {
+                    $quote = null;
+                }
+                $i++;
+                continue;
+            }
+            if ($ch === '"' || $ch === "'") {
+                $quote = $ch;
+                $i++;
+                continue;
+            }
+            if ($ch === '{') {
+                $depth++;
+                $i++;
+                continue;
+            }
+            if ($ch === '}') {
+                if ($depth === 0) {
+                    return $i; // ICU 块自身的闭合 }（右定界符起点）
+                }
+                $depth--;
+                $i++;
+                continue;
+            }
+            $i++;
+        }
+        return false;
+    }
+
     private function looksLikeOutput($body)
     {
-        return preg_match('/^[$_A-Za-z_]/', $body) === 1
+        // v1.19：{| 函数输出形态（| 开头）纳入 output 识别
+        return preg_match('/^[$_A-Za-z_|]/', $body) === 1
             && preg_match('/^[a-z-]+\s*:/', $body) !== 1;
     }
 
@@ -67,6 +117,10 @@ class ZpteLsp_StructureScanner
     private function looksLikeOutputForm($body)
     {
         if (preg_match('/^\$/', $body) === 1) {
+            return true;
+        }
+        // v1.19：{| 函数输出形态（| 开头）
+        if (preg_match('/^\|/', $body) === 1) {
             return true;
         }
         if (preg_match('/^(?:echo|time|now|date|LANG)\b/', $body) === 1) {
@@ -125,6 +179,25 @@ class ZpteLsp_StructureScanner
                 // 输出候选：过 CSS/形态守卫，右定界符首现即闭合
                 if (!$this->looksLikeOutput(substr($text, $vIdx + $vlLen, 64))) {
                     $pos = $vIdx + 1; // 非输出形态（如 CSS 花括号）：跳过一个字符继续扫描
+                    continue;
+                }
+                // v1.19 ICU 块（{$expr, plural|select, 分支序列}）：
+                // 嵌套分支含 { }——右定界符首现会提前截断；确认 ICU 形态后
+                // 走引号感知深度平衡扫描取配对 }（与引擎 scanIcuBodyEnd 同口径）
+                $bodyAfter = substr($text, $vIdx + $vlLen, 64);
+                $isIcu = preg_match('/^\$[^,}]+,\s*(?:plural|select)\s*,/i', $bodyAfter) === 1;
+                if ($isIcu) {
+                    $closeIdx = $this->scanIcuBalancedEnd($text, $vIdx + $vlLen, $varRight);
+                    if ($closeIdx === false) {
+                        break; // 未闭合：余下内容按纯文本处理
+                    }
+                    $outputs[] = array(
+                        'start' => $vIdx,
+                        'end' => $closeIdx + strlen($varRight),
+                        'bodyStart' => $vIdx + $vlLen,
+                        'bodyEnd' => $closeIdx,
+                    );
+                    $pos = $closeIdx + strlen($varRight);
                     continue;
                 }
                 $closeIdx = strpos($text, $varRight, $vIdx + $vlLen);
