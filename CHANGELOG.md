@@ -1,5 +1,14 @@
 # 更新日志（zpte-language-server）
 
+## 未发布
+
+- 语言数据 0.4.0（`data/zpte.json`）：收录引擎 v1.19.0 语法面——
+  新指令 component / slot / embed / debug-bar（插件标注）；
+  新过滤器 map / filter / reduce / sort / column / plural / constant；
+  for-else 悬停文案修正（v1.18「循环结束标记」旧语义 → v1.19 空态分支，
+  与 loop-else / foreach-else 统一）。`check-data.mjs` 与引擎一致
+  （指令 55 / 过滤器 39 / is 测试 11），e2e 93 用例全绿。
+
 ## 0.5.0 — 2026-12-05
 
 - 新增 `textDocument/references`：block 名（继承链内）/ 宏名（全局）/

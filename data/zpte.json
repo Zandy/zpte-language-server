@@ -1,7 +1,7 @@
 {
   "$comment": "ZPTE 模板语言补全/悬停的唯一数据源（zpte-language-server）。本文件为 zpte-vscode 仓库 data/zpte.json v0.3.0 的副本，后续在本仓库独立演进；清单须与引擎仓库 php-template-engine 保持一致：Template.php 的 testTypeNames()、registerDirective 内置保留清单，以及 plugins/*.php 的 registerFunction/registerDirective 注册名。漂移检测：本仓库 scripts/check-data.mjs 直接对照引擎源码，不经过 zpte-vscode。",
   "languageId": "zpte",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "delimiters": {
     "logic": [
       "<!--{",
@@ -156,10 +156,10 @@
       "block": false,
       "plugin": null,
       "desc": {
-        "zh": "for 循环的结束标记（历史遗留）：不提供 else 语义，其后的内容在循环结束后照常输出。",
-        "en": "Legacy end marker for for loops: no else semantics — content after it is simply rendered once the loop finishes."
+        "zh": "for 循环的空态分支（v1.19 语义修正）：仅当循环零次迭代（初始条件不满足）时渲染；与 loop-else/foreach-else 统一。提前跳出（break）不走 else 体。",
+        "en": "Empty-state branch of for (fixed in v1.19): rendered only when the loop runs zero iterations (initial condition false) — unified with loop-else/foreach-else. Breaking out early (break) does not take the else branch."
       },
-      "sample": "<!--{for $i = 0; $i < 3; $i++}-->x<!--{for-else}-->循环结束<!--{/for}-->"
+      "sample": "<!--{for $i = 0; $i < $n; $i++}-->x<!--{for-else}-->空<!--{/for}-->"
     },
     {
       "name": "/for",
@@ -628,6 +628,54 @@
         "en": "Closes a cache block."
       },
       "sample": "<!--{cache key=\"k\"}-->x<!--{/cache}-->"
+    },
+    {
+      "name": "component",
+      "syntax": "<!--{component name=\"x.htm\" k=\"v\"}-->…<!--{/component}-->",
+      "args": "name=\"x.htm\" k=\"v\"",
+      "block": true,
+      "plugin": "component",
+      "desc": {
+        "zh": "组件调用（v1.19，builtin 自动加载）：name 为组件模板路径（tplDir 相对）；其余 k=\"v\" 字符串标量属性注入组件模板作用域。嵌套深度上限 64 层（自引用无限递归编译期拦截）。",
+        "en": "Component invocation (v1.19, auto-loaded builtin): name is the component template path (tplDir-relative); other k=\"v\" string-scalar attributes are injected into the component template scope. Nesting depth capped at 64 (self-referencing recursion halts)."
+      },
+      "sample": "<!--{component name=\"alert.htm\" type=\"danger\"}-->…<!--{/component}-->"
+    },
+    {
+      "name": "slot",
+      "syntax": "<!--{slot name=\"x\"}-->…<!--{/slot}-->",
+      "args": "name=\"x\"",
+      "block": true,
+      "plugin": "component",
+      "desc": {
+        "zh": "槽（v1.19，双语义按栈顶帧路由）：消费方捕获期=把内容注册进组件具名槽；组件模板渲染期=落点（输出注入内容，未注入输出槽标签自身内容作默认值）；无名槽 name=\"_\"。",
+        "en": "Slot (v1.19, dual semantics routed by stack-top frame): during caller capture = registers content into the component's named slot; during component render = outlet (emits injected content, or the slot tag's own content as default when not injected); unnamed slot is name=\"_\"."
+      },
+      "sample": "<!--{slot name=\"footer\"}-->默认值<!--{/slot}-->"
+    },
+    {
+      "name": "embed",
+      "syntax": "<!--{embed name=\"x.htm\" k=\"v\"}-->…<!--{/embed}-->",
+      "args": "name=\"x.htm\" k=\"v\"",
+      "block": true,
+      "plugin": "component",
+      "desc": {
+        "zh": "component 的同义指令（v1.19）：语义与 component 完全一致。",
+        "en": "Synonym directive of component (v1.19): identical semantics."
+      },
+      "sample": "<!--{embed name=\"card.htm\" title=\"Hi\"}-->…<!--{/embed}-->"
+    },
+    {
+      "name": "debug-bar",
+      "syntax": "<!--{debug-bar}-->",
+      "args": "",
+      "block": false,
+      "plugin": "debug-bar",
+      "desc": {
+        "zh": "按需插件：渲染开发调试条（请求/缓存/弃用通知/片段缓存统计等分节），生产环境不得开启。需加载 debug-bar 插件。",
+        "en": "On-demand plugin: renders a development debug bar (request / cache / deprecation notices / fragment cache stats sections); never enable in production. Requires the debug-bar plugin."
+      },
+      "sample": "<!--{debug-bar}-->"
     }
   ],
   "filters": [
@@ -950,6 +998,76 @@
         "en": "On-demand plugin: merges query parameters (later keys win) from an array expression."
       },
       "sample": "{\"a=1\"|query_merge:[\"p\"=>2]}"
+    },
+    {
+      "name": "map",
+      "args": "fn($x) => …",
+      "plugin": null,
+      "desc": {
+        "zh": "集合管道（v1.19）：对每个元素应用回调（箭头函数 fn($x) => … 或函数名字符串 'strtoupper'，PHP 5.6 兼容），保留关联键。回调内位运算必须写括号形态 ($x | 2)。",
+        "en": "Collection pipeline (v1.19): applies a callback (arrow fn($x) => … or function-name string, PHP 5.6 compatible) to each element, preserving keys. Bitwise-or in callbacks must be parenthesized: ($x | 2)."
+      },
+      "sample": "{$rows|map:fn($r) => $r['name']}"
+    },
+    {
+      "name": "filter",
+      "args": "fn($x) => …",
+      "plugin": null,
+      "desc": {
+        "zh": "集合管道（v1.19）：按回调真值过滤元素，保留关联键；无参 = 真值过滤。",
+        "en": "Collection pipeline (v1.19): keeps elements whose callback result is truthy, preserving keys; no argument = truthy filter."
+      },
+      "sample": "{$rows|filter:fn($r) => $r['active']}"
+    },
+    {
+      "name": "reduce",
+      "args": "fn($c,$x) => …, 0",
+      "plugin": null,
+      "desc": {
+        "zh": "集合管道（v1.19）：归约为单值，参数为「回调, 初值」（初值省略默认 0；顶层逗号分割，括号感知）。",
+        "en": "Collection pipeline (v1.19): reduces to a single value; arguments are callback + initial value (default 0; top-level comma split, bracket-aware)."
+      },
+      "sample": "{$rows|reduce:fn($c,$r) => $c + $r['n'], 0}"
+    },
+    {
+      "name": "sort",
+      "args": "fn($a,$b) => …",
+      "plugin": null,
+      "desc": {
+        "zh": "集合管道（v1.19）：排序；无比较器时值升序且保留键，带比较器时重建索引。",
+        "en": "Collection pipeline (v1.19): sorts; without a comparator sorts by value ascending preserving keys, with a comparator reindexes."
+      },
+      "sample": "{$rows|sort:fn($a,$b) => $a['n'] <=> $b['n']}"
+    },
+    {
+      "name": "column",
+      "args": "name",
+      "plugin": null,
+      "desc": {
+        "zh": "集合管道（v1.19）：取每行的指定列组成数组；键省略引号时按字符串键处理（裸词惯例）。",
+        "en": "Collection pipeline (v1.19): plucks the given column from each row into an array; an unquoted key is treated as a string key (bareword convention)."
+      },
+      "sample": "{$rows|column:name|json}"
+    },
+    {
+      "name": "plural",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "英文名词复数词形（v1.19）：-s/-es/-ies/-ves 规则 + 高频不规则词表 + 不可数清单；仅英文规则。",
+        "en": "English noun pluralization (v1.19): -s/-es/-ies/-ves rules + high-frequency irregular table + uncountable list; English rules only."
+      },
+      "sample": "{$noun|plural}"
+    },
+    {
+      "name": "constant",
+      "args": "",
+      "plugin": null,
+      "desc": {
+        "zh": "读取 PHP 常量（v1.19）：{'NAME'|constant}——字面量已定义则编译期内联（经沙箱策略门），否则运行时 constant() 解析；与 {|constant:'NAME'} 双通道并存。",
+        "en": "Reads a PHP constant (v1.19): {'NAME'|constant} — a defined literal is inlined at compile time (through the sandbox policy gate), otherwise resolved via runtime constant(); the {|constant:'NAME'} channel is equivalent."
+      },
+      "sample": "{'PHP_VERSION'|constant}"
     }
   ],
   "isTypes": [
