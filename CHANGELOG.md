@@ -25,6 +25,14 @@
 - 实测：补全六场景、ICU 细分 8 token（含引号内逗号表达式段）、跳转
   五场景全对。
 
+## 0.6.1 — 2026-12-08
+
+- 配套引擎 ICU `offset:N` 子句（引擎 bb6046d）：
+  - completion：ICU selector 位置补全清单新增 `offset:N`（insertText
+    `offset:`，置顶）；正则允许 offset 前缀形态——`offset:1 ` 已写后
+    类别补全照常（原正则不认 offset 致补全为空）；
+  - semanticTokens：offset 词元按 keyword 着色（既有细分自然覆盖）。
+
 ## 语言数据 0.4.0 — 2026-12-06
 
 - 收录引擎 v1.19.0 语法面：新指令 component / slot / embed / debug-bar

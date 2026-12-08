@@ -72,7 +72,7 @@ class ZpteLsp_CompletionProvider
             $body = $context['body'];
             // v1.19：ICU 块形态（$expr, op, 分支）——完整形态（类别）优先，
             // 前缀形态（操作关键字）次之
-            if (preg_match('/^\$[^,}]*,\s*(?:plural|select)\s*,\s*([=A-Za-z0-9]*)$/i', $body, $icuSel) === 1) {
+            if (preg_match('/^\$[^,}]*,\s*(?:plural|select)\s*,\s*(?:offset\s*:\s*-?[0-9]+\s*)?([=A-Za-z0-9]*)$/i', $body, $icuSel) === 1) {
                 return $this->icuSelectorItems($doc, $position, $body, $icuSel[1]);
             }
             if (preg_match('/^\$[^,}]*,\s*([A-Za-z]*)$/', $body, $icuOp) === 1) {
@@ -223,6 +223,7 @@ class ZpteLsp_CompletionProvider
             'end' => $position,
         );
         $selectors = array(
+            array('label' => 'offset:N', 'detail' => 'offset 子句（TR35）：类别判定与 =N 先减 N，# 显示原始值——置于分支序列最前（plural 专属）', 'insert' => 'offset:'),
             array('label' => '=0', 'detail' => '精确档：count 为 0（优先于类别）'),
             array('label' => 'one', 'detail' => 'CLDR 类别：one（典型单数）'),
             array('label' => 'two', 'detail' => 'CLDR 类别：two（典型双数，如阿拉伯语）'),
@@ -234,13 +235,14 @@ class ZpteLsp_CompletionProvider
             if ($typedSel !== '' && stripos($sel['label'], $typedSel) !== 0) {
                 continue;
             }
+            $insertText = isset($sel['insert']) ? $sel['insert'] : $sel['label'];
             $items[] = array(
                 'label' => $sel['label'],
                 'kind' => 12,
                 'detail' => $sel['detail'],
-                'insertText' => $sel['label'],
+                'insertText' => $insertText,
                 'insertTextFormat' => 1,
-                'textEdit' => array('range' => $replaceRange, 'newText' => $sel['label']),
+                'textEdit' => array('range' => $replaceRange, 'newText' => $insertText),
                 'sortText' => ($sel['label'] === 'other' ? '0' : '1') . $sel['label'],
             );
         }
