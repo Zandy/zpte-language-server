@@ -72,8 +72,8 @@
       "block": true,
       "plugin": null,
       "desc": {
-        "zh": "数组/可遍历对象循环，支持 6 种书写格式；自动提供 $_zte_loop（index/iteration/first/last/length/even/odd/remaining/parent）。",
-        "en": "Loops over arrays or Traversables in six syntactic forms; exposes $_zte_loop (index/iteration/first/last/length/even/odd/remaining/parent)."
+        "zh": "数组/可遍历对象循环，支持 6 种书写格式；自动提供 $_zpte_loop（index/iteration/first/last/length/even/odd/remaining/parent）。",
+        "en": "Loops over arrays or Traversables in six syntactic forms; exposes $_zpte_loop (index/iteration/first/last/length/even/odd/remaining/parent)."
       },
       "sample": "<!--{loop $rows as $row}-->\n  <li>{$row.title}</li>\n<!--{/loop}-->"
     },
