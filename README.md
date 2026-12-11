@@ -49,7 +49,7 @@ The LSP client starts it as a subprocess and communicates over stdIO (`Content-L
 | LSP capability | Implemented | Description |
 | --- | --- | --- |
 | `textDocument/didOpen/didChange/didClose` | ✓ | Document state fully managed in memory (not read from disk); didChange supports full-text replacement and incremental edits (`change: 2`) |
-| `textDocument/publishDiagnostics` (push) | ✓ | On didOpen/didChange runs `Zandy_Template::validateDetailed()` on the full text; diagnostics carry ZPTE100–ZTE107 codes (legacy_code retains the ZTE1xx transition), 0-based line numbers, and messages concatenated with fix suggestions; cleared on didClose |
+| `textDocument/publishDiagnostics` (push) | ✓ | On didOpen/didChange runs `Zandy_Template::validateDetailed()` on the full text; diagnostics carry ZPTE1xx codes (ZPTE100–ZPTE107 / ZPTE110), 0-based line numbers, and messages concatenated with fix suggestions; cleared on didClose |
 | `textDocument/completion` | ✓ | Trigger characters `{ \| space / -`: after `<!--{` directive names (including closing tags, open items first), after `is [not]` test types, after `\|` filters (built-ins first); partial input replaced via textEdit; context determined by the configured delimiters; `name="` value-context completion (ancestor block names along the block inheritance chain / tplDir macro names in macro-call, 0.5.0) |
 | `textDocument/hover` | ✓ | Directive names / `\|filter` / is test types / the `is` keyword → bilingual Chinese-English documentation (syntax/args/sample/equivalent PHP); context determined by the configured delimiters |
 | `textDocument/definition` | ✓ | `template` / `include` / `include_once` / `extends` paths → Location of the target file (tplDir-relative resolution + auto-append .htm; absolute paths and `..` escapes rejected); tags located by the configured delimiters |
@@ -258,7 +258,7 @@ LSP client 以子进程方式启动它，通过 stdIO（`Content-Length` 帧头 
 | LSP 能力 | 实现 | 说明 |
 | --- | --- | --- |
 | `textDocument/didOpen/didChange/didClose` | ✓ | 文档状态全内存管理（非读盘）；didChange 支持整文替换与增量修改（`change: 2`） |
-| `textDocument/publishDiagnostics`（push） | ✓ | didOpen/didChange 时对全文跑 `Zandy_Template::validateDetailed()`；诊断含 ZPTE100–ZTE107 规范码（legacy_code 保留 ZTE1xx 过渡）、0 基行号、message 拼接修复建议；didClose 清空 |
+| `textDocument/publishDiagnostics`（push） | ✓ | didOpen/didChange 时对全文跑 `Zandy_Template::validateDetailed()`；诊断含 ZPTE1xx 规范码（ZPTE100–ZPTE107 / ZPTE110）、0 基行号、message 拼接修复建议；didClose 清空 |
 | `textDocument/completion` | ✓ | 触发字符 `{ \| 空格 / -`：`<!--{` 后指令名（含闭合标签，开启项优先）、`is [not]` 后测试类型、`\|` 后过滤器（内置优先）；部分输入经 textEdit 覆盖替换；按配置定界符判定上下文 ；`name="` 值上下文补全（block 继承链祖先块名 / macro-call tplDir 宏名，0.5.0） |
 | `textDocument/hover` | ✓ | 指令名 / `\|过滤器` / is 测试类型 / `is` 关键字 → 中英双语文档（syntax/args/sample/等价 PHP）；按配置定界符判定上下文 |
 | `textDocument/definition` | ✓ | `template` / `include` / `include_once` / `extends` 路径 → 目标文件 Location（tplDir 相对解析 + 自动补 .htm，拒绝绝对路径与 `..` 越界）；按配置定界符定位标签 |
