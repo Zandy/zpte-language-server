@@ -40,17 +40,8 @@ const DATA_FILE = path.join(SERVER_ROOT, 'data', 'zpte.json');
 /** 插件脚手架示例文件：不是语言表面的一部分，检测时排除 */
 const EXCLUDED_PLUGIN_FILES = new Set(['skeleton.php']);
 
-/** 数据中禁止出现的第三方引擎名（描述面向 ZPTE 用户，不应攀附他者） */
-const FORBIDDEN_ENGINE_NAMES = [
-  'e1',
-  'e2',
-  'e3',
-  'e4',
-  'e5',
-  'e6',
-  'e7',
-  'e8',
-];
+// 第三方引擎名拦截已移交仓库本地门禁统一承担（tracked 文件全覆盖），脚本不再内置黑名单。数据漂移检测主流程如下：
+
 
 /** 收集错误信息 */
 const errors = [];
@@ -323,13 +314,7 @@ for (const item of isTypes) {
   }
 }
 
-// 第三方引擎名禁用
-const lowerData = rawData.toLowerCase();
-for (const name of FORBIDDEN_ENGINE_NAMES) {
-  if (lowerData.includes(name)) {
-    fail(`data/zpte.json 出现第三方引擎名「${name}」，描述应只谈 ZPTE 自身语义`);
-  }
-}
+// 第三方引擎名禁用：由仓库本地门禁统一拦截（tracked 文件全覆盖），此处不再重复
 
 // 指令集合对比
 const dataDirectiveNames = new Set(directives.map((item) => item.name));
