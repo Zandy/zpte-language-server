@@ -372,6 +372,12 @@ for (const item of directives) {
   if (!item.desc || !item.desc.zh || !item.desc.en) {
     fail(`指令 ${item.name} 缺少中英双语描述（desc.zh / desc.en）`);
   }
+  if (
+    Object.prototype.hasOwnProperty.call(item, 'aliasOf') &&
+    Object.prototype.hasOwnProperty.call(item, 'attributes')
+  ) {
+    fail(`指令 ${item.name} 不得同时声明 aliasOf 与自带 attributes（别名属性表会被静默忽略）`);
+  }
   if (typeof item.syntax !== 'string' || item.syntax === '') {
     fail(`指令 ${item.name} 缺少 syntax`);
   }
@@ -745,7 +751,9 @@ console.log(`  引擎仓库：${engineDir}`);
 console.log(`  数据文件：${DATA_FILE}`);
 console.log(`  插件文件：${pluginFiles.length} 个（已排除脚手架：${[...EXCLUDED_PLUGIN_FILES].join('、') || '无'}）`);
 console.log('');
-console.log(`  指令：引擎 ${expectedDirectives.size} 项 / 数据 ${dataDirectiveNames.size} 项`);
+console.log(
+  `  指令：引擎 ${expectedDirectives.size} / 数据 ${dataDirectiveNames.size - impliedCloseTags.size} + 隐含闭合 ${impliedCloseTags.size}（总计 ${dataDirectiveNames.size}）`
+);
 if (impliedCloseTags.size > 0) {
   console.log(`  闭合标签：数据按块指令收录 ${impliedCloseTags.size} 项引擎隐含的插件块闭合标签（${[...impliedCloseTags].sort().join('、')}）`);
 }
