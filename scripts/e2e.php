@@ -1901,6 +1901,38 @@ check('documentSymbol：component → embed → slot 层级大纲（闭合标签
     && count($nested) === 1 && $nested[0]['name'] === 'embed·header'
     && count($leaf) === 1 && $leaf[0]['name'] === 'slot·footer',
     json_encode($symbols, JSON_UNESCAPED_UNICODE));
+// 格式化：闭合标签参与块深度计算——component 块内缩进一层，闭合之后回到基础缩进
+$docFmtC = docUri($tmpDir, 'comp-fmt.htm');
+$fmtBeforeC = "<!--{component name=\"a.htm\"}-->\n      <!--{if \$b}-->N<!--{/if}-->\n<!--{/component}-->\n      <!--{if \$c}-->N<!--{/if}-->";
+$client->send(didOpen($docFmtC, $fmtBeforeC));
+$client->drainDiagnostics($docFmtC);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 242, 'method' => 'textDocument/formatting',
+    'params' => array(
+        'textDocument' => array('uri' => $docFmtC),
+        'options' => array('tabSize' => 2, 'insertSpaces' => true),
+    ),
+));
+$resp = $client->waitResponse(242);
+$fmtEditsC = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+usort($fmtEditsC, function ($a, $b) {
+    if ($a['range']['start']['line'] !== $b['range']['start']['line']) {
+        return $b['range']['start']['line'] - $a['range']['start']['line'];
+    }
+    return $b['range']['start']['character'] - $a['range']['start']['character'];
+});
+$fmtAppliedC = $fmtBeforeC;
+foreach ($fmtEditsC as $edit) {
+    $fmtLines = explode("\n", $fmtAppliedC);
+    $fmtIdx = $edit['range']['start']['line'];
+    $fmtRaw = $fmtLines[$fmtIdx];
+    $fmtLines[$fmtIdx] = substr($fmtRaw, 0, $edit['range']['start']['character']) . $edit['newText']
+        . substr($fmtRaw, $edit['range']['end']['character']);
+    $fmtAppliedC = implode("\n", $fmtLines);
+}
+check('formatting：component 块内缩进一层、闭合后回到基础缩进（闭合标签参与深度计算）',
+    $fmtAppliedC === "<!--{component name=\"a.htm\"}-->\n  <!--{if \$b}-->N<!--{/if}-->\n<!--{/component}-->\n<!--{if \$c}-->N<!--{/if}-->",
+    '结果=' . var_export($fmtAppliedC, true));
 
 /* ------------------------------ 30. completion：组件属性 / defer 四模式 / props 类型 ------------------------------ */
 
