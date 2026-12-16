@@ -1,7 +1,7 @@
 {
   "$comment": "ZPTE 模板语言补全/悬停的唯一数据源（zpte-language-server）。本文件为 zpte-vscode 仓库 data/zpte.json v0.3.0 的副本，后续在本仓库独立演进；清单须与引擎仓库 php-template-engine 保持一致：Template.php 的 testTypeNames()、registerDirective 内置保留清单，以及 plugins/*.php 的 registerFunction/registerDirective 注册名。漂移检测：本仓库 scripts/check-data.mjs 直接对照引擎源码，不经过 zpte-vscode。补充口径：插件块指令（block:true）按内核通用配对收录「/名」闭合条目；编译期内部指令（__zpte_ 前缀）不收录；component 的 attributes 与 props 的 types / reserved 为结构化字段（供补全使用，并对照 plugins/component.php 校验），同义指令以 aliasOf 复用属性表。",
   "languageId": "zpte",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "delimiters": {
     "logic": [
       "<!--{",
