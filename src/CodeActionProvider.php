@@ -169,12 +169,12 @@ class ZpteLsp_CodeActionProvider
             );
         }
 
-        // ── with 缺 "="：主动探测（template 参数里的裸 with）──
+        // ── with 缺 "="：主动探测（template / component / embed 参数里的裸 with）──
         foreach ($scan['tags'] as $tag) {
             if (ZpteLsp_SemanticTokensProvider::offsetInRegions($tag['start'], $regions)) {
                 continue;
             }
-            if (ltrim($tag['name'], '/') !== 'template') {
+            if ($tag['isClose'] || !in_array(ltrim($tag['name'], '/'), array('template', 'component', 'embed'), true)) {
                 continue;
             }
             $with = $this->withMissingEq($doc, $text, $tag, $logicRightLen);
@@ -199,13 +199,17 @@ class ZpteLsp_CodeActionProvider
     }
 
     /**
-     * 探测 template 标签的裸 with（缺 "="）
+     * 探测 template / component / embed 标签的裸 with（缺 "="）
      *
-     * 规则：body 里第一个 \bwith\b 之后（跳过空白）遇到 `[` / `{` / 结尾 →
-     * 缺 "="（引擎 halt 的两种缺陷形态）；遇到 `=` → 合法；遇到其他字符 →
-     * 视为 with 出现在路径字符串里，不误报。
+     * 引号感知顶层扫描（对齐引擎 zpte_component_extract_with）：引号字符串内的 with
+     * 文本一律跳过（title="go with me" 不误报）；词首 / 词尾守卫排除 data-with 等
+     * 属性名尾段。规则（对齐引擎 template 指令的前瞻口径）：引号外的整词 with 之后
+     * 须紧跟空白 / 开括号 / 结尾才算传参词形（with.htm、with_x 等路径词形不算），
+     * 跳过空白后遇到 `=` → 合法，否则 → 缺 "="（引擎 halt 的缺陷形态）。
+     * template 的首参数是路径，与引擎一致剔除该 token（路径本身是 with 词形时不算）；
+     * component / embed 的参数都是属性，没有位置 token。
      *
-     * @return array|null {start,end} "=" 插入点（start==end）
+     * @return array|null {start,end} "=" 插入点（start==end，紧随 with 之后）
      */
     private function withMissingEq($doc, $text, $tag, $logicRightLen)
     {
@@ -215,13 +219,45 @@ class ZpteLsp_CodeActionProvider
             return null;
         }
         $body = substr($text, $bodyStart, $bodyEnd - $bodyStart);
-        if (!preg_match('/\bwith\b/', $body, $m, PREG_OFFSET_CAPTURE)) {
-            return null;
+        $len = strlen($body);
+        $from = 0;
+        if (ltrim($tag['name'], '/') === 'template'
+            && preg_match('/^\s*("[^"]*"|\'[^\']*\'|\S+)/', $body, $pm, PREG_OFFSET_CAPTURE) === 1
+        ) {
+            $from = $pm[1][1] + strlen($pm[1][0]);
         }
-        $withEnd = $bodyStart + $m[0][1] + strlen($m[0][0]);
-        $rest = ltrim(substr($text, $withEnd, $bodyEnd - $withEnd));
-        if ($rest === '' || $rest[0] === '[' || $rest[0] === '{') {
-            return array('start' => $withEnd, 'end' => $withEnd);
+        $quote = null;
+        for ($i = $from; $i < $len; $i++) {
+            $ch = $body[$i];
+            if ($quote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i += 1; // 跳过转义字符（循环自增再进一位）
+                } elseif ($ch === $quote) {
+                    $quote = null;
+                }
+                continue;
+            }
+            if ($ch === '"' || $ch === "'") {
+                $quote = $ch;
+                continue;
+            }
+            if (strtolower(substr($body, $i, 4)) !== 'with') {
+                continue;
+            }
+            $wordStart = ($i === $from) || !preg_match('/[A-Za-z0-9_\-]/', $body[$i - 1]);
+            $next = ($i + 4 < $len) ? $body[$i + 4] : '';
+            if (!$wordStart || !($next === '' || preg_match('/\s/', $next) || strpos('[{(', $next) !== false)) {
+                continue;
+            }
+            $j = $i + 4;
+            while ($j < $len && preg_match('/\s/', $body[$j])) {
+                $j += 1;
+            }
+            if ($j >= $len || $body[$j] !== '=') {
+                $withEnd = $bodyStart + $i + 4;
+                return array('start' => $withEnd, 'end' => $withEnd);
+            }
+            $i = $j; // 合法 with=：从 = 之后继续扫描
         }
         return null;
     }

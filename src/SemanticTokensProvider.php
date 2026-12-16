@@ -147,7 +147,8 @@ class ZpteLsp_SemanticTokensProvider
             if (in_array($name, array('loop', 'foreach', 'custom-loop'), true)) {
                 $words[] = 'as';
             }
-            if ($name === 'template') {
+            // with：template 的 with= 与 component / embed（同义指令）的 with=[…] 传参
+            if (in_array($name, array('template', 'component', 'embed'), true)) {
                 $words[] = 'with';
             }
             if (!empty($words)) {
@@ -324,7 +325,10 @@ class ZpteLsp_SemanticTokensProvider
     }
 
     /**
-     * 把指令参数内的关键字加入候选（仅匹配整词，且跳过引号字符串）
+     * 把指令参数内的关键字加入候选（整词匹配且带标识符守卫，跳过引号字符串）
+     *
+     * 守卫对齐引擎词形判定：关键字前后不能是标识符字符或连字符——组件属性
+     * data-with="…" 的尾段、backup 等含关键字的词均不误着色。
      *
      * @param array $spans 候选区间列表（引用追加）
      * @param string $text 文档全文
@@ -345,7 +349,7 @@ class ZpteLsp_SemanticTokensProvider
                 $holes[] = array($match[1], $match[1] + strlen($match[0]));
             }
         }
-        $pattern = '/\b(?:' . implode('|', $words) . ')\b/';
+        $pattern = '/(?<![A-Za-z0-9_\-])(?:' . implode('|', $words) . ')(?![A-Za-z0-9_\-])/';
         if (preg_match_all($pattern, $region, $matches, PREG_OFFSET_CAPTURE)) {
             foreach ($matches[0] as $match) {
                 $start = $match[1];

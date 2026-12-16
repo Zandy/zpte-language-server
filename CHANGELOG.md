@@ -4,11 +4,61 @@
 能力包升 MINOR）；`data/zpte.json` 的 `version` 为语言数据版本（独立
 计数，随语法面收录递增）——两者并行，节标题明确标注所属。
 
+## 未发布
+
+引擎 v1.22.0 语法面对齐（`SERVER_VERSION` 与语言数据版本号均不变，随下个版本一并发布）：
+
+- **data/zpte.json**
+  - 新增 `props` 指令（组件 props 契约：九类型白名单 / `required` 修饰 / 保留字，
+    `plugin: component`）；
+  - `component` / `embed` 条目补齐 `with=[…]` 表达式传参、`cache` / `cache-key` /
+    `cache-tags` 组件级输出缓存、`defer` 四模式（append / script / event / esi）与
+    骨架 block 覆盖说明；新增结构化 `attributes`（name / with / cache / cache-key /
+    cache-tags / defer 的用法与中英说明，`defer` 含四模式取值），`embed` 以
+    `aliasOf: component` 复用属性表；
+  - 补齐 component / slot / embed 三个块指令缺失的闭合标签条目（`/component`、
+    `/slot`、`/embed`）——此前闭合标签不在指令词汇表内，合法的组件块被当成未闭合：
+    误报「补闭合」quickfix、无折叠 / 大纲、闭合标签不着色；
+  - 修正 component 嵌套深度口径：64 层上限为运行期拦截（原文误作编译期）。
+- **scripts/check-data.mjs**
+  - 忽略引擎编译期内部指令（`__zpte_` 前缀，用户不书写）——此前因
+    `__zpte_comp_block` / `__zpte_comp_parent` / `props` 缺失退出 1，现退出 0；
+    数据侧出现该前缀即判漂移；
+  - 新增结构校验：块指令 ⇔ 闭合标签收录一致（插件块闭合标签按内核通用配对视为
+    引擎隐含项）；组件属性清单、defer 模式、props 类型与保留字对照
+    `plugins/component.php` 源码；`embed` 属性数据须与 `component` 一致；属性与
+    取值须有中英描述；
+  - 引擎源码结构变化（定位不到白名单 / 通用块级配对）时明确退出 2 并指出文件。
+- **completion**：component / embed 标签内属性名补全（已写属性不重复、按片段插入）；
+  `defer="` 引号内与裸值处补四模式；`props` 声明的类型位补九类型与 `required`。
+- **definition / documentLink / references / inlayHint**：component 与 embed 同权——
+  `name="…"` 属性路径跳转、可点击链接、引用查找（按解析文件归并）、自动补 .htm
+  行内提示；name 属性提取统一为引号感知顶层扫描（其他属性值里的 `name=…`
+  文本不误判）。
+- **codeAction**：`with` 缺 `=` quickfix 扩展至 component / embed，并改为引号感知
+  （属性值里的 with 文本不误报；`with.htm` 等词形不算传参）。
+- **semanticTokens**：component / embed 参数内的 `with` 着 keyword；关键字匹配加
+  标识符守卫（`data-with` 等属性名不误着色）。
+- **EngineBridge**：诊断入口优先 `Zpte::validateDetailed()`，旧引擎回退
+  `Zandy_Template::validateDetailed()`；加载日志记录实际入口类名。
+- **e2e**：新增 6 组用例（props；component / embed 的跳转 / 链接 / 提示 / 引用 /
+  结构识别；属性 / defer / props 类型补全；with quickfix 与着色；引擎桩验证诊断
+  入口优先与回退；README / CHANGELOG 口径机械校验）。
+- **文档**：README 清理重复的 pull 诊断行与过期的「不提供 pull 诊断」限制，能力表
+  同步本次对齐，补充「插件指令无诊断」等已知限制，修正中文版 signatureHelp 行
+  未转义的管道（表格错列）；本文件合并重复的 0.6.1 段落。
+- 删除根目录误提交的空文件 `true"`。
+
 ## 0.6.1 — 2026-12-11
 
-- completion / 数据：ICU `offset:N` 子句补全与正则适配（引擎 v1.20 offset:N 配套）；
-  循环元数据变量名对齐 `$_zpte_loop`（引擎 v1.20.1 移除旧名 `$_zte_loop`，
-  含 tree-sitter corpus 同步）
+- completion / 数据：ICU `offset:N` 子句补全与正则适配（引擎 v1.20 offset:N 配套，
+  引擎 bb6046d）：
+  - completion：ICU selector 位置补全清单新增 `offset:N`（insertText `offset:`，
+    置顶）；正则允许 offset 前缀形态——`offset:1 ` 已写后类别补全照常
+    （原正则不认 offset 致补全为空）；
+  - semanticTokens：offset 词元按 keyword 着色（既有细分自然覆盖）；
+- 循环元数据变量名对齐 `$_zpte_loop`（引擎 v1.20.1 移除旧名 `$_zte_loop`，
+  含 tree-sitter corpus 同步）。
 
 ## 0.6.0 — 2026-12-07
 
@@ -30,14 +80,6 @@
   参数跳转回归无损）；
 - 实测：补全六场景、ICU 细分 8 token（含引号内逗号表达式段）、跳转
   五场景全对。
-
-## 0.6.1 — 2026-12-08
-
-- 配套引擎 ICU `offset:N` 子句（引擎 bb6046d）：
-  - completion：ICU selector 位置补全清单新增 `offset:N`（insertText
-    `offset:`，置顶）；正则允许 offset 前缀形态——`offset:1 ` 已写后
-    类别补全照常（原正则不认 offset 致补全为空）；
-  - semanticTokens：offset 词元按 keyword 着色（既有细分自然覆盖）。
 
 ## 语言数据 0.4.0 — 2026-12-06
 

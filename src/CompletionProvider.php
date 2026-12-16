@@ -1,11 +1,15 @@
 <?php
 /**
- * textDocument/completion（指令 / 过滤器 / is 测试）
+ * textDocument/completion（指令 / 过滤器 / is 测试 / 组件属性 / props 类型）
  *
  * 触发上下文（触发字符 { | 空格 / -，按默认定界符设计）：
  *   - `<!--{` 后            → 指令名（含闭合标签）；开启项优先，闭合项靠后；
  *   - 指令体内 `is [not] ` 后 → is 测试类型（未输入类型时附 not 否定提示）；
- *   - `{$var|` 后           → 过滤器（内置优先，插件过滤器靠后）。
+ *   - `{$var|` 后           → 过滤器（内置优先，插件过滤器靠后）；
+ *   - component / embed 标签内 → 组件属性名（name / with / cache / cache-key /
+ *     cache-tags / defer，取自 data/zpte.json 的 attributes）；defer="…" 取值处 →
+ *     四模式（append / script / event / esi）；
+ *   - props 声明的「属性名:」或「|」之后 → 类型白名单与 required 修饰。
  *
  * 数据源 data/zpte.json；文档格式对齐 zpte-vscode providers/completion.js。
  * 部分输入的名称通过 textEdit 提供替换区间，保证前缀覆盖。
@@ -57,6 +61,12 @@ class ZpteLsp_CompletionProvider
         // name=" 值上下文优先于 getContext 判定（引号内光标不一定落在
         // logic 上下文；该探测自持扫描，与 getContext 独立）
         $items = $this->nameAttrItems($doc, $position);
+        if (count($items) > 0) {
+            return $items;
+        }
+        // 组件属性 / props 契约上下文（component / embed 的属性名与 defer 取值、
+        // props 的类型修饰）
+        $items = $this->directiveAttrItems($doc, $position);
         if (count($items) > 0) {
             return $items;
         }
@@ -451,6 +461,397 @@ class ZpteLsp_CompletionProvider
             return array_slice($items, 0, 100);
         }
         return array();
+    }
+
+    /**
+     * 组件属性 / props 契约补全的上下文判定与分发（component / embed / props 标签内）
+     *
+     * 判定基于逻辑左定界符到光标的指令体（引号感知），未闭合的标签（正在输入）同样
+     * 生效；literal 保护区不补。指令名与光标之间没有空白时仍属「指令名补全」上下文。
+     *
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @param array $position 光标位置
+     * @return array（上下文不匹配时为空数组）
+     */
+    private function directiveAttrItems($doc, $position)
+    {
+        $context = $this->data->getContext($doc, $position);
+        if ($context['kind'] !== 'logic') {
+            return array();
+        }
+        $body = $context['body'];
+        if (!preg_match('/^\s*([A-Za-z][A-Za-z0-9_-]*)(.*)$/s', $body, $m)) {
+            return array();
+        }
+        $name = $m[1];
+        $rest = $m[2];
+        if ($rest === '' || !preg_match('/^\s/', $rest)) {
+            return array(); // 指令名紧贴光标：避免属性文本与指令名粘连
+        }
+        $isComponent = in_array($name, ZpteLsp_DocumentLinkProvider::COMPONENT_DIRECTIVES, true);
+        $isProps = ($name === 'props');
+        if (!$isComponent && !$isProps) {
+            return array();
+        }
+        if ($this->scanner !== null) {
+            $text = $doc->getText();
+            $scan = $this->scanner->scanDocument($text);
+            $regions = $this->scanner->collectLiteralRegions($scan['tags'], strlen($text));
+            if (ZpteLsp_SemanticTokensProvider::offsetInRegions($doc->positionToOffset($position), $regions)) {
+                return array(); // literal 保护区：内容原样输出
+            }
+        }
+        // $rest 是指令体的后缀：其绝对起点 = 指令体起点 + 前导空白与指令名长度
+        $restStart = $context['bodyStart'] + strlen($body) - strlen($rest);
+        if ($isComponent) {
+            return $this->componentAttrItems($doc, $position, $name, $rest, $restStart);
+        }
+        return $this->propsTypeItems($doc, $position, $rest, $restStart);
+    }
+
+    /**
+     * 组件指令的属性清单（embed 经 aliasOf 复用 component；数据缺失时返回 null）
+     * @param string $name 指令名
+     * @return array|null
+     */
+    private function componentAttributes($name)
+    {
+        $directive = $this->data->getDirective($name);
+        if ($directive === null) {
+            return null;
+        }
+        if (isset($directive['aliasOf'])) {
+            $target = $this->data->getDirective($directive['aliasOf']);
+            if ($target !== null) {
+                $directive = $target;
+            }
+        }
+        return (isset($directive['attributes']) && is_array($directive['attributes'])) ? $directive['attributes'] : null;
+    }
+
+    /**
+     * component / embed 标签内的属性名 / defer 取值补全
+     *
+     * 位置判定（$rest 为指令名之后到光标的文本，先做引号掩蔽）：
+     *   - 未闭合引号内：所属属性为 defer → 补四模式取值；
+     *   - 引号外 defer=裸值 → 同上；
+     *   - 引号外、括号深度 0、行尾是（可空的）属性名词形 → 补属性名（已写属性不重复）。
+     *   其余位置（表达式括号内、cache=36 等裸值之后）不补，避免噪音。
+     *
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @param array $position 光标位置
+     * @param string $name 指令名
+     * @param string $rest 指令名之后到光标的文本（以空白开头）
+     * @param int $restStart $rest 在文档中的起始字节偏移
+     * @return array
+     */
+    private function componentAttrItems($doc, $position, $name, $rest, $restStart)
+    {
+        $attributes = $this->componentAttributes($name);
+        if ($attributes === null) {
+            return array();
+        }
+        $masked = $this->maskQuoted($rest);
+        $typed = null;
+        $typedStart = 0;
+        $valueMode = false;
+
+        if ($masked['openQuote'] !== null) {
+            // 引号内：仅 defer 的取值有枚举补全
+            // substr 一律转字符串：PHP 8 之前起点等于长度时返回 false 而非空串
+            $before = (string)substr($rest, 0, $masked['openQuote']);
+            if (preg_match('/(?<![A-Za-z0-9_\-])([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*$/i', $before, $om) === 1
+                && strtolower($om[1]) === 'defer') {
+                $valueMode = true;
+                $typedStart = $masked['openQuote'] + 1;
+                $typed = (string)substr($rest, $typedStart);
+            }
+        } elseif (preg_match('/(?<![A-Za-z0-9_\-])defer\s*=\s*([A-Za-z]*)$/i', $masked['masked'], $vm, PREG_OFFSET_CAPTURE) === 1) {
+            // 裸值：defer=app…
+            $valueMode = true;
+            $typed = $vm[1][0];
+            $typedStart = $vm[1][1];
+        } elseif ($this->bracketDepth($masked['masked']) === 0
+            && preg_match('/(?:^|\s)([A-Za-z]?[A-Za-z0-9_-]*)$/', $masked['masked'], $tm, PREG_OFFSET_CAPTURE) === 1
+        ) {
+            $typed = $tm[1][0];
+            $typedStart = $tm[1][1];
+        }
+        if ($typed === null) {
+            return array();
+        }
+        $replaceRange = array(
+            'start' => $doc->offsetToPosition($restStart + $typedStart),
+            'end' => $position,
+        );
+        if ($valueMode) {
+            return $this->attrValueItems($attributes, $typed, $replaceRange);
+        }
+        return $this->attrNameItems($attributes, $masked['masked'], $typed, $replaceRange);
+    }
+
+    /**
+     * 属性名补全项（已写属性不重复；按已输入前缀过滤；片段形态 name="${1:…}"）
+     *
+     * 片段同时写入 insertText 与 textEdit.newText：按 LSP 规范提供 textEdit 时
+     * insertText 被忽略，二者一致可保证不同 client 行为相同。
+     *
+     * @param array $attributes 数据 attributes 清单
+     * @param string $masked 引号掩蔽后的已写文本
+     * @param string $typed 已输入前缀（可为空串）
+     * @param array $replaceRange textEdit 替换区间
+     * @return array
+     */
+    private function attrNameItems($attributes, $masked, $typed, $replaceRange)
+    {
+        $items = array();
+        $index = 0;
+        foreach ($attributes as $attr) {
+            if (!is_array($attr) || !isset($attr['name'])) {
+                continue;
+            }
+            if (!$this->attrPresent($masked, $attr['name'])
+                && ($typed === '' || stripos($attr['name'], $typed) === 0)
+            ) {
+                $args = (isset($attr['args']) && is_string($attr['args'])) ? $attr['args'] : '';
+                // 表达式属性（with=…）不加引号，其余属性值为引号字符串
+                $isExpr = ($attr['name'] === 'with');
+                $snippet = $attr['name'] . ($isExpr ? '=${1:' : '="${1:') . $this->escapeSnippet($args) . '}'
+                    . ($isExpr ? '' : '"');
+                $items[] = array(
+                    'label' => $attr['name'],
+                    'kind' => 5, // Field
+                    'detail' => '组件属性 · ' . $this->attrUsage($attr) . ' · ' . $this->attrDesc($attr, 'zh'),
+                    'documentation' => array('kind' => 'markdown', 'value' => $this->attrMarkdown($attr)),
+                    'insertText' => $snippet,
+                    'insertTextFormat' => 2, // Snippet
+                    'textEdit' => array('range' => $replaceRange, 'newText' => $snippet),
+                    'sortText' => str_pad((string)$index, 2, '0', STR_PAD_LEFT),
+                );
+            }
+            $index++;
+        }
+        return $items;
+    }
+
+    /**
+     * defer 取值补全项（四模式，取自数据 values；按已输入前缀过滤）
+     * @param array $attributes 数据 attributes 清单
+     * @param string $typed 已输入前缀（可为空串）
+     * @param array $replaceRange textEdit 替换区间
+     * @return array
+     */
+    private function attrValueItems($attributes, $typed, $replaceRange)
+    {
+        $defer = null;
+        foreach ($attributes as $attr) {
+            if (is_array($attr) && isset($attr['name']) && $attr['name'] === 'defer') {
+                $defer = $attr;
+                break;
+            }
+        }
+        if ($defer === null || empty($defer['values']) || !is_array($defer['values'])) {
+            return array();
+        }
+        $items = array();
+        $index = 0;
+        foreach ($defer['values'] as $option) {
+            if (!is_array($option) || !isset($option['value']) || !is_string($option['value'])) {
+                continue;
+            }
+            if ($typed === '' || stripos($option['value'], $typed) === 0) {
+                $items[] = array(
+                    'label' => $option['value'],
+                    'kind' => 20, // EnumMember
+                    'detail' => 'defer 模式 · ' . $this->attrDesc($option, 'zh'),
+                    'documentation' => array(
+                        'kind' => 'markdown',
+                        'value' => "### defer 模式 `{$option['value']}`\n\n"
+                            . '**中文**　' . $this->attrDesc($option, 'zh') . "\n\n"
+                            . '**English**　' . $this->attrDesc($option, 'en') . "\n",
+                    ),
+                    'insertText' => $option['value'],
+                    'insertTextFormat' => 1,
+                    'textEdit' => array('range' => $replaceRange, 'newText' => $option['value']),
+                    'sortText' => str_pad((string)$index, 2, '0', STR_PAD_LEFT),
+                );
+            }
+            $index++;
+        }
+        return $items;
+    }
+
+    /**
+     * props 声明的类型位补全（「属性名:」或「|」之后：类型白名单 + required 修饰）
+     *
+     * @param ZpteLsp_TextDoc $doc 文档
+     * @param array $position 光标位置
+     * @param string $rest 指令名之后到光标的文本（以空白开头）
+     * @param int $restStart $rest 在文档中的起始字节偏移
+     * @return array
+     */
+    private function propsTypeItems($doc, $position, $rest, $restStart)
+    {
+        $directive = $this->data->getDirective('props');
+        if ($directive === null || empty($directive['types']) || !is_array($directive['types'])) {
+            return array();
+        }
+        $masked = $this->maskQuoted($rest);
+        if ($masked['openQuote'] !== null) {
+            return array(); // 引号内是默认值，不是类型位
+        }
+        // 行尾形如「属性名:」「属性名:i」「属性名:int|」「属性名:int|req」才补
+        if (preg_match('/(?<![A-Za-z0-9_\-])([A-Za-z_][A-Za-z0-9_]*):([A-Za-z_|]*)$/', $masked['masked'], $sm) !== 1
+            || preg_match('/[A-Za-z_]*$/', $sm[2], $tm) !== 1
+        ) {
+            return array();
+        }
+        $typed = $tm[0];
+        $typedStart = strlen($rest) - strlen($typed);
+        $replaceRange = array(
+            'start' => $doc->offsetToPosition($restStart + $typedStart),
+            'end' => $position,
+        );
+        // 类型语义（对齐引擎 props 契约：字面量强转 / 无值默认 / 传值方式）
+        $descriptions = array(
+            'int' => '整数；字面量默认值与 k="v" 自动强转',
+            'float' => '浮点数；字面量自动强转',
+            'bool' => '布尔；true / false / 1 / 0 / yes / no / on / off 字面量自动强转',
+            'string' => '字符串；未声明类型时默认值按字符串处理',
+            'array' => '数组；无值默认 array()，字面量默认值须留空，传值用 with=[…]',
+            'object' => '对象；无值默认 null，传值用 with=[…]',
+            'callable' => '可调用；无值默认 null，传值用 with=[…]',
+            'scalar' => '标量（int / float / string / bool 之一）',
+            'numeric' => '数字或数字字符串',
+        );
+        $items = array();
+        $index = 0;
+        foreach ($directive['types'] as $type) {
+            if (!is_string($type) || ($typed !== '' && stripos($type, $typed) !== 0)) {
+                continue;
+            }
+            $desc = isset($descriptions[$type]) ? $descriptions[$type] : 'props 类型';
+            $items[] = array(
+                'label' => $type,
+                'kind' => 20, // EnumMember
+                'detail' => 'props 类型 · ' . $desc,
+                'insertText' => $type,
+                'insertTextFormat' => 1,
+                'textEdit' => array('range' => $replaceRange, 'newText' => $type),
+                'sortText' => str_pad((string)$index, 2, '0', STR_PAD_LEFT),
+            );
+            $index++;
+        }
+        if ($typed === '' || stripos('required', $typed) === 0) {
+            $items[] = array(
+                'label' => 'required',
+                'kind' => 14, // Keyword
+                'detail' => 'props 修饰 · 必填：调用方未传或传空即报错（可与类型组合，如 id:int|required）',
+                'insertText' => 'required',
+                'insertTextFormat' => 1,
+                'textEdit' => array('range' => $replaceRange, 'newText' => 'required'),
+                'sortText' => str_pad((string)$index, 2, '0', STR_PAD_LEFT),
+            );
+        }
+        return $items;
+    }
+
+    /**
+     * 属性区引号感知掩蔽：已闭合的引号字符串内容替换为等长占位符 x
+     * （保留偏移与空白边界，使属性名 / 括号判定不被字符串内容干扰）
+     *
+     * @param string $rest 指令名之后到光标的文本
+     * @return array {masked:string, openQuote:int|null} openQuote 为未闭合开引号在 rest 中的偏移
+     */
+    private function maskQuoted($rest)
+    {
+        $out = '';
+        $len = strlen($rest);
+        $quote = null;
+        $quoteStart = null;
+        $i = 0;
+        while ($i < $len) {
+            $ch = $rest[$i];
+            if ($quote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $out .= 'xx'; // 转义字符连同被转义字符一起掩蔽
+                    $i += 2;
+                    continue;
+                }
+                $out .= ($ch === $quote) ? $ch : 'x';
+                if ($ch === $quote) {
+                    $quote = null;
+                }
+                $i += 1;
+                continue;
+            }
+            if ($ch === '"' || $ch === "'") {
+                $quote = $ch;
+                $quoteStart = $i;
+            }
+            $out .= $ch;
+            $i += 1;
+        }
+        return array('masked' => $out, 'openQuote' => ($quote !== null) ? $quoteStart : null);
+    }
+
+    /** 掩蔽文本末尾处的括号深度（[ ( { 计数；> 0 表示光标仍在表达式内） */
+    private function bracketDepth($masked)
+    {
+        $depth = 0;
+        $len = strlen($masked);
+        for ($i = 0; $i < $len; $i++) {
+            if (strpos('([{', $masked[$i]) !== false) {
+                $depth += 1;
+            } elseif (strpos(')]}', $masked[$i]) !== false) {
+                $depth -= 1;
+            }
+        }
+        return $depth;
+    }
+
+    /** 属性名是否已写在标签里（整词匹配，带标识符与连字符守卫） */
+    private function attrPresent($masked, $attrName)
+    {
+        return preg_match('/(?<![A-Za-z0-9_\-])' . preg_quote($attrName, '/') . '(?![A-Za-z0-9_\-])/i', $masked) === 1;
+    }
+
+    /** 属性条目的双语描述字段（缺失时为空串） */
+    private function attrDesc($entry, $lang)
+    {
+        return (isset($entry['desc'][$lang]) && is_string($entry['desc'][$lang])) ? $entry['desc'][$lang] : '';
+    }
+
+    /** 属性用法文本：with=[…] 表达式形态，其余为 name="…" 引号形态，无取值为裸属性名 */
+    private function attrUsage($attr)
+    {
+        $args = (isset($attr['args']) && is_string($attr['args'])) ? $attr['args'] : '';
+        if ($args === '') {
+            return $attr['name'];
+        }
+        if ($attr['name'] === 'with') {
+            return $attr['name'] . '=' . $args;
+        }
+        return $attr['name'] . '="' . $args . '"';
+    }
+
+    /** 属性补全文档（Markdown：用法 / 中英说明 / 取值枚举） */
+    private function attrMarkdown($attr)
+    {
+        $md = '### 组件属性 `' . $attr['name'] . "`\n\n";
+        $md .= '**用法**　`' . $this->attrUsage($attr) . "`\n\n";
+        $md .= '**中文**　' . $this->attrDesc($attr, 'zh') . "\n\n";
+        $md .= '**English**　' . $this->attrDesc($attr, 'en') . "\n\n";
+        if (!empty($attr['values']) && is_array($attr['values'])) {
+            $md .= "**取值**\n\n";
+            foreach ($attr['values'] as $option) {
+                if (is_array($option) && isset($option['value'])) {
+                    $md .= '- `' . $option['value'] . '`　' . $this->attrDesc($option, 'zh') . "\n";
+                }
+            }
+            $md .= "\n";
+        }
+        return $md;
     }
 
     /**

@@ -21,7 +21,13 @@
  *  12–19. documentLink / documentHighlight / signatureHelp / inlayHint /
  *         codeAction（补闭合·删多余）/ formatting / rename+prepareRename /
  *         workspace/symbol；
- *  11. shutdown → exit 退出码 0；STDERR 中文日志。
+ *  11. shutdown → exit 退出码 0；STDERR 中文日志；
+ *  28–31. 引擎语法面对齐：props 指令（补全 / 悬停 / 着色）；component / embed
+ *         的 definition / documentLink / inlayHint / references（name="…" 路径）、
+ *         属性名与 defer 四模式补全、props 类型补全、with quickfix 与着色；
+ *  32. EngineBridge 诊断入口：Zpte::validateDetailed 优先、旧名
+ *      Zandy_Template 回退、加载失败降级（引擎桩 + 独立 server 实例）；
+ *  33. 文档口径机械校验（README / CHANGELOG 与实际能力一致）。
  *
  * 用法：
  *   php scripts/e2e.php            # 用 PHP_BINARY 启动本仓库 bin/zpte-lsp
@@ -440,6 +446,219 @@ function decodeSemanticTokens($data, &$deltaOk = null)
         $tokens[] = array('line' => $line, 'char' => $char, 'len' => $data[$i + 2], 'type' => $data[$i + 3]);
     }
     return $tokens;
+}
+
+/**
+ * 文本的 UTF-16 code unit 长度（与服务端 TextDoc 同口径：4 字节序列计 2）
+ *
+ * @param string $text UTF-8 文本
+ * @return int
+ */
+function utf16Len($text)
+{
+    $units = 0;
+    $i = 0;
+    $n = strlen($text);
+    while ($i < $n) {
+        $b = ord($text[$i]);
+        if ($b < 0x80) {
+            $len = 1;
+        } elseif (($b & 0xE0) === 0xC0) {
+            $len = 2;
+        } elseif (($b & 0xF0) === 0xE0) {
+            $len = 3;
+        } elseif (($b & 0xF8) === 0xF0) {
+            $len = 4;
+        } else {
+            $len = 1;
+        }
+        $units += ($len >= 4) ? 2 : 1;
+        $i += $len;
+    }
+    return $units;
+}
+
+/**
+ * 子串第 $nth 次出现处的 LSP 位置（0 基行 / UTF-16 列）——用例免手数字符列
+ *
+ * @param string $text 文档全文
+ * @param string $needle 定位子串
+ * @param int $nth 第几次出现（0 基）
+ * @param bool $atEnd true = 子串末尾之后，false = 子串起点
+ * @return array {line, character}
+ */
+function posOf($text, $needle, $nth = 0, $atEnd = true)
+{
+    $offset = -strlen($needle);
+    for ($i = 0; $i <= $nth; $i++) {
+        $offset = strpos($text, $needle, $offset + strlen($needle));
+        if ($offset === false) {
+            fwrite(STDERR, "e2e 定位失败：文档中第 {$nth} 次 {$needle} 不存在\n");
+            exit(2);
+        }
+    }
+    if ($atEnd) {
+        $offset += strlen($needle);
+    }
+    $line = substr_count(substr($text, 0, $offset), "\n");
+    $lineStart = ($line === 0) ? 0 : strrpos(substr($text, 0, $offset), "\n") + 1;
+    return array('line' => $line, 'character' => utf16Len(substr($text, $lineStart, $offset - $lineStart)));
+}
+
+/**
+ * 期望语义 token（行, 列, 长度, 类型）——由子串位置推导，免手数偏移
+ *
+ * @param string $text 文档全文
+ * @param string $needle token 文本
+ * @param int $type 图例下标
+ * @param int $nth 第几次出现（0 基）
+ * @return array {line, char, len, type}
+ */
+function tokAt($text, $needle, $type, $nth = 0)
+{
+    $pos = posOf($text, $needle, $nth, false);
+    return array('line' => $pos['line'], 'char' => $pos['character'], 'len' => utf16Len($needle), 'type' => $type);
+}
+
+/**
+ * 补全请求助手：返回 CompletionItem 数组（非数组结果按空数组计）
+ *
+ * @param E2eClient $client 测试客户端
+ * @param string $uri 文档 URI
+ * @param int $id 请求 id
+ * @param int $line 0 基行
+ * @param int $char UTF-16 列
+ * @return array
+ */
+function completionAt($client, $uri, $id, $line, $char)
+{
+    $client->send(array(
+        'jsonrpc' => '2.0', 'id' => $id, 'method' => 'textDocument/completion',
+        'params' => array(
+            'textDocument' => array('uri' => $uri),
+            'position' => array('line' => $line, 'character' => $char),
+        ),
+    ));
+    $resp = $client->waitResponse($id);
+    return ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+}
+
+/** 补全项 label 列表（保持服务端顺序） */
+function labelsOf($items)
+{
+    $labels = array();
+    foreach ($items as $it) {
+        if (isset($it['label'])) {
+            $labels[] = $it['label'];
+        }
+    }
+    return $labels;
+}
+
+/** 按 label 取补全项（无则 null） */
+function itemLabeled($items, $label)
+{
+    foreach ($items as $it) {
+        if (isset($it['label']) && $it['label'] === $label) {
+            return $it;
+        }
+    }
+    return null;
+}
+
+/**
+ * codeAction 请求助手：返回全部 CodeAction
+ *
+ * @param E2eClient $client 测试客户端
+ * @param string $uri 文档 URI
+ * @param int $id 请求 id
+ * @param int $line 0 基行
+ * @param int $startChar 请求区间起列
+ * @param int $endChar 请求区间止列
+ * @return array
+ */
+function codeActionsAll($client, $uri, $id, $line, $startChar, $endChar)
+{
+    $client->send(array(
+        'jsonrpc' => '2.0', 'id' => $id, 'method' => 'textDocument/codeAction',
+        'params' => array(
+            'textDocument' => array('uri' => $uri),
+            'range' => array(
+                'start' => array('line' => $line, 'character' => $startChar),
+                'end' => array('line' => $line, 'character' => $endChar),
+            ),
+            'context' => array('diagnostics' => array()),
+        ),
+    ));
+    $resp = $client->waitResponse($id);
+    return ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+}
+
+/**
+ * codeAction 请求助手：返回标题含 $titlePart 的首个 CodeAction（无则 null）
+ *
+ * @param E2eClient $client 测试客户端
+ * @param string $uri 文档 URI
+ * @param int $id 请求 id
+ * @param int $line 0 基行
+ * @param int $startChar 请求区间起列
+ * @param int $endChar 请求区间止列
+ * @param string $titlePart 标题片段
+ * @return array|null
+ */
+function codeActionTitled($client, $uri, $id, $line, $startChar, $endChar, $titlePart)
+{
+    foreach (codeActionsAll($client, $uri, $id, $line, $startChar, $endChar) as $act) {
+        if (isset($act['title']) && strpos($act['title'], $titlePart) !== false) {
+            return $act;
+        }
+    }
+    return null;
+}
+
+/**
+ * 用引擎桩启动独立 server 实例：didOpen 后取回诊断与 STDERR 日志
+ * （验证 EngineBridge 诊断入口类名解析：Zpte 优先 / 旧名回退 / 加载失败降级）
+ *
+ * @param string $serverScript 服务入口
+ * @param string $stubDir 桩文件目录（兼作该实例的 tplDir）
+ * @param string $name 用例名（桩文件与日志文件后缀）
+ * @param string $stubCode 桩引擎 PHP 源码
+ * @param string $docText 打开的文档内容
+ * @return array {initialized:bool, diagnostics:array|null, log:string}
+ */
+function runEngineStub($serverScript, $stubDir, $name, $stubCode, $docText)
+{
+    $stubFile = $stubDir . '/engine-stub-' . $name . '.php';
+    file_put_contents($stubFile, $stubCode);
+    $stderrFile = rtrim(sys_get_temp_dir(), '/') . '/zpte-lsp-e2e-stderr-stub-' . $name . '-' . getmypid() . '.log';
+    @unlink($stderrFile);
+    $stubClient = new E2eClient(PHP_BINARY . ' ' . escapeshellarg($serverScript), $stderrFile);
+    $stubClient->send(array(
+        'jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize',
+        'params' => array(
+            'processId' => getmypid(),
+            'rootUri' => 'file://' . $stubDir,
+            'capabilities' => array(),
+            'initializationOptions' => array(
+                // enginePath 显式指向桩：覆盖「同级 ../php-template-engine」默认解析
+                'zpte' => array('tplDir' => $stubDir, 'enginePath' => $stubFile),
+            ),
+        ),
+    ));
+    $initResp = $stubClient->waitResponse(1);
+    $stubClient->send(array('jsonrpc' => '2.0', 'method' => 'initialized', 'params' => array()));
+    $uri = docUri($stubDir, 'stub-' . $name . '.htm');
+    $stubClient->send(didOpen($uri, $docText));
+    $notif = $stubClient->drainDiagnostics($uri);
+    $stubClient->stop(true);
+    $log = is_file($stderrFile) ? file_get_contents($stderrFile) : '';
+    @unlink($stderrFile);
+    return array(
+        'initialized' => ($initResp !== null && isset($initResp['result']['capabilities'])),
+        'diagnostics' => ($notif !== null && isset($notif['params']['diagnostics'])) ? $notif['params']['diagnostics'] : null,
+        'log' => $log,
+    );
 }
 
 /* ------------------------------ 1. initialize ------------------------------ */
@@ -1475,6 +1694,520 @@ check('range 结果 = 第 0 行 token 集（每行 if+关闭 2 token）',
     'full 段数=' . (count($full) / 5) . ' range 段数=' . (count($ranged) / 5));
 
 
+/* ------------------------------ 28. props 指令 ------------------------------ */
+
+echo "\n[28] props 指令：补全 / 悬停 / 语义着色（数据对齐引擎 props 契约）\n";
+$docProps = docUri($tmpDir, 'props.htm');
+$propsTpl = "<!--{props title=\"未命名\" count:int=\"0\" tags:array}-->\n<div>{\$title}</div>";
+$client->send(didOpen($docProps, $propsTpl));
+$notif = $client->drainDiagnostics($docProps);
+check('props 声明零诊断（引擎结构扫描放行）', $notif !== null && $notif['params']['diagnostics'] === array(),
+    json_encode($notif !== null ? $notif['params'] : null, JSON_UNESCAPED_UNICODE));
+
+// 指令补全清单含 props（复用 [5] 的中文前缀文档 `中文 <!--{`）
+$items = completionAt($client, $docB, 200, 0, 8);
+$propsItem = itemLabeled($items, 'props');
+check('`<!--{` 后指令补全清单含 props', $propsItem !== null, json_encode(labelsOf($items)));
+check('props 补全项带中英文档并标注 component 插件来源', $propsItem !== null
+    && isset($propsItem['documentation']['value'])
+    && strpos($propsItem['documentation']['value'], '指令 `props`') !== false
+    && strpos($propsItem['documentation']['value'], 'plugins/component.php') !== false,
+    json_encode($propsItem, JSON_UNESCAPED_UNICODE));
+// component / slot / embed 是块指令，闭合标签须在指令词汇表内（块配对 / 折叠 / 大纲 / 着色依赖它）
+$directiveLabels = labelsOf($items);
+check('component / slot / embed 的闭合标签在指令词汇表内（/component、/slot、/embed 可补全）',
+    in_array('/component', $directiveLabels, true) && in_array('/slot', $directiveLabels, true)
+    && in_array('/embed', $directiveLabels, true),
+    json_encode($directiveLabels));
+
+$hover = hoverReq($client, $docProps, 201, 0, 7);
+check('悬停 props → 契约文档（类型白名单 / required）', $hover !== null
+    && strpos($hover['contents']['value'], '指令 `props`') !== false
+    && strpos($hover['contents']['value'], 'required') !== false,
+    json_encode($hover, JSON_UNESCAPED_UNICODE));
+check('props 悬停 range 覆盖指令名（5..10）', $hover !== null && isset($hover['range'])
+    && $hover['range']['start']['character'] === 5 && $hover['range']['end']['character'] === 10);
+
+// 语义着色：props 被识别为指令（directive），属性值字符串着 string
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 202, 'method' => 'textDocument/semanticTokens/full',
+    'params' => array('textDocument' => array('uri' => $docProps)),
+));
+$resp = $client->waitResponse(202);
+$semData = ($resp !== null && isset($resp['result']['data']) && is_array($resp['result']['data']))
+    ? $resp['result']['data'] : array();
+$deltaOk = true;
+$decoded = decodeSemanticTokens($semData, $deltaOk);
+$expectedTokens = array(
+    tokAt($propsTpl, 'props', 0),       // 指令名 → directive
+    tokAt($propsTpl, '"未命名"', 4),    // 默认值字符串 → string（列按 UTF-16 计）
+    tokAt($propsTpl, '"0"', 4),         // int 默认值 → string
+    tokAt($propsTpl, '$title', 2),      // 第 1 行输出值段 {$title} → output
+);
+check('semanticTokens：props 指令名着 directive、属性值字符串着 string（偏移精确）',
+    $deltaOk && $decoded === $expectedTokens,
+    '解码结果：' . json_encode($decoded) . "\n    期望：" . json_encode($expectedTokens));
+
+/* ------------------------------ 29. component / embed：跳转 / 链接 / 提示 / 引用 ------------------------------ */
+
+echo "\n[29] component / embed：definition / documentLink / inlayHint / references（name=\"…\" 路径）\n";
+file_put_contents($tmpDir . '/comp-target.htm', '<b>组件</b>');
+$docComp = docUri($tmpDir, 'comp-nav.htm');
+$compTpl = "<!--{embed name=\"partials/card.htm\"}-->x<!--{/embed}-->\n"
+    . "<!--{embed name=\"partials/card\"}-->y<!--{/embed}-->\n"
+    . "<!--{component title=\"see name='evil.htm'\" name=\"partials/card.htm\"}-->z<!--{/component}-->\n"
+    . "<!--{component name=\"comp-target\"}-->w<!--{/component}-->\n";
+$client->send(didOpen($docComp, $compTpl));
+$client->drainDiagnostics($docComp);
+
+$pos = posOf($compTpl, 'partials/card.htm', 0, false);
+$loc = defReq($client, $docComp, 210, $pos['line'], $pos['character'] + 4);
+check('embed name="…" → 组件模板 Location（card.htm）', $loc !== null && isset($loc['uri'])
+    && substr($loc['uri'], -strlen('partials/card.htm')) === 'partials/card.htm',
+    json_encode($loc, JSON_UNESCAPED_UNICODE));
+$pos = posOf($compTpl, 'partials/card', 1, false);
+$loc = defReq($client, $docComp, 211, $pos['line'], $pos['character'] + 4);
+check('embed 无扩展名路径自动补 .htm', $loc !== null && isset($loc['uri'])
+    && substr($loc['uri'], -strlen('partials/card.htm')) === 'partials/card.htm',
+    json_encode($loc, JSON_UNESCAPED_UNICODE));
+$loc = defReq($client, $docComp, 212, 0, 7);
+check('embed 光标在指令名上（name 值之外）不跳转', $loc === null, json_encode($loc, JSON_UNESCAPED_UNICODE));
+$pos = posOf($compTpl, 'partials/card.htm', 1, false);
+$loc = defReq($client, $docComp, 213, $pos['line'], $pos['character'] + 4);
+check('component：name 提取引号感知——title 值内的 name=… 不误判，仍跳 card.htm', $loc !== null && isset($loc['uri'])
+    && substr($loc['uri'], -strlen('partials/card.htm')) === 'partials/card.htm',
+    json_encode($loc, JSON_UNESCAPED_UNICODE));
+$pos = posOf($compTpl, 'comp-target', 0, false);
+$loc = defReq($client, $docComp, 214, $pos['line'], $pos['character'] + 2);
+check('component 无扩展名路径自动补 .htm（comp-target.htm）', $loc !== null && isset($loc['uri'])
+    && substr($loc['uri'], -strlen('comp-target.htm')) === 'comp-target.htm',
+    json_encode($loc, JSON_UNESCAPED_UNICODE));
+
+// documentLink：四个开标签各一条链接，闭合标签与缺失路径不产链接
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 215, 'method' => 'textDocument/documentLink',
+    'params' => array('textDocument' => array('uri' => $docComp)),
+));
+$resp = $client->waitResponse(215);
+$links = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('documentLink：component / embed 的 name 路径各产一条链接（4 条，闭合标签不产）', count($links) === 4,
+    json_encode($links, JSON_UNESCAPED_UNICODE));
+// 期望：所写路径 / 第几次出现 / 解析目标文件名
+$expectedLinks = array(
+    array('raw' => 'partials/card.htm', 'nth' => 0, 'resolved' => 'partials/card.htm'),
+    array('raw' => 'partials/card', 'nth' => 1, 'resolved' => 'partials/card.htm'),
+    array('raw' => 'partials/card.htm', 'nth' => 1, 'resolved' => 'partials/card.htm'),
+    array('raw' => 'comp-target', 'nth' => 0, 'resolved' => 'comp-target.htm'),
+);
+$linkOk = count($links) === 4;
+for ($li = 0; $li < count($expectedLinks); $li++) {
+    if (!$linkOk) {
+        break;
+    }
+    $exp = $expectedLinks[$li];
+    $link = $links[$li];
+    $start = posOf($compTpl, $exp['raw'], $exp['nth'], false);
+    $end = posOf($compTpl, $exp['raw'], $exp['nth'], true);
+    $linkOk = $link['range']['start']['line'] === $start['line']
+        && $link['range']['start']['character'] === $start['character']
+        && $link['range']['end']['line'] === $end['line']
+        && $link['range']['end']['character'] === $end['character']
+        && substr($link['target'], -strlen($exp['resolved'])) === $exp['resolved']
+        && $link['data']['rawPath'] === $exp['raw'];
+}
+check('documentLink：range 覆盖 name 值、target 指向解析文件、data.rawPath 为所写路径', $linkOk,
+    json_encode($links, JSON_UNESCAPED_UNICODE));
+
+// inlayHint：无扩展名的两条路径提示自动补 .htm
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 216, 'method' => 'textDocument/inlayHint',
+    'params' => array('textDocument' => array('uri' => $docComp)),
+));
+$resp = $client->waitResponse(216);
+$hints = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+check('inlayHint：embed / component 无扩展名路径提示自动补 .htm（2 条）', count($hints) === 2
+    && $hints[0]['label'] === '→ card.htm' && $hints[0]['position']['line'] === 1
+    && $hints[1]['label'] === '→ comp-target.htm' && $hints[1]['position']['line'] === 3,
+    json_encode($hints, JSON_UNESCAPED_UNICODE));
+
+// references：按 tplDir 磁盘扫描——当前文档落盘，另加一个引用方文件
+file_put_contents($tmpDir . '/comp-nav.htm', $compTpl);
+file_put_contents($tmpDir . '/comp-other.htm', "<!--{component name=\"partials/card.htm\"}-->o<!--{/component}-->");
+$pos = posOf($compTpl, 'partials/card.htm', 0, false);
+foreach (array(true, false) as $ri => $includeDecl) {
+    $client->send(array(
+        'jsonrpc' => '2.0', 'id' => 217 + $ri, 'method' => 'textDocument/references',
+        'params' => array(
+            'textDocument' => array('uri' => $docComp),
+            'position' => array('line' => $pos['line'], 'character' => $pos['character'] + 4),
+            'context' => array('includeDeclaration' => $includeDecl),
+        ),
+    ));
+    $resp = $client->waitResponse(217 + $ri);
+    $refs = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+    $refLines = array();
+    $otherHits = 0;
+    foreach ($refs as $r) {
+        if ($r['uri'] === $docComp) {
+            $refLines[] = $r['range']['start']['line'];
+        } else {
+            $otherHits++;
+        }
+    }
+    sort($refLines);
+    if ($includeDecl) {
+        check('references：指向 card.htm 的 component / embed name 路径全部命中（本文件 3 处 + 其他文件 1 处）',
+            $refLines === array(0, 1, 2) && $otherHits === 1, json_encode($refs, JSON_UNESCAPED_UNICODE));
+    } else {
+        check('references：includeDeclaration=false 排除光标出现点（本文件 3 → 2）',
+            $refLines === array(1, 2) && $otherHits === 1, json_encode($refs, JSON_UNESCAPED_UNICODE));
+    }
+}
+
+// 结构识别：component / embed / slot 的闭合标签须在指令词汇表内（块配对 / 折叠 / 大纲依赖它）
+$docStruct = docUri($tmpDir, 'comp-struct.htm');
+$structTpl = "<!--{component name=\"partials/card.htm\"}-->\n"
+    . "  <!--{embed name=\"header\"}-->\n"
+    . "    <!--{slot name=\"footer\"}-->F<!--{/slot}-->\n"
+    . "  <!--{/embed}-->\n"
+    . "<!--{/component}-->\n";
+$client->send(didOpen($docStruct, $structTpl));
+$client->drainDiagnostics($docStruct);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 240, 'method' => 'textDocument/foldingRange',
+    'params' => array('textDocument' => array('uri' => $docStruct)),
+));
+$resp = $client->waitResponse(240);
+$ranges = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$regionPairs = array();
+foreach ($ranges as $r) {
+    if (isset($r['startLine'], $r['endLine']) && (!isset($r['kind']) || $r['kind'] === 'region')) {
+        $regionPairs[] = array($r['startLine'], $r['endLine']);
+    }
+}
+check('foldingRange：component / embed 块按闭合标签配对（0..4、1..3；单行 slot 不折叠）',
+    $regionPairs === array(array(0, 4), array(1, 3)), json_encode($ranges));
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 241, 'method' => 'textDocument/documentSymbol',
+    'params' => array('textDocument' => array('uri' => $docStruct)),
+));
+$resp = $client->waitResponse(241);
+$symbols = ($resp !== null && is_array($resp['result'])) ? $resp['result'] : array();
+$top = (isset($symbols[0]['children']) && is_array($symbols[0]['children'])) ? $symbols[0]['children'] : array();
+$nested = (isset($top[0]['children']) && is_array($top[0]['children'])) ? $top[0]['children'] : array();
+$leaf = (isset($nested[0]['children']) && is_array($nested[0]['children'])) ? $nested[0]['children'] : array();
+check('documentSymbol：component → embed → slot 层级大纲（闭合标签参与块配对）',
+    count($top) === 1 && $top[0]['name'] === 'component·partials/card.htm'
+    && count($nested) === 1 && $nested[0]['name'] === 'embed·header'
+    && count($leaf) === 1 && $leaf[0]['name'] === 'slot·footer',
+    json_encode($symbols, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 30. completion：组件属性 / defer 四模式 / props 类型 ------------------------------ */
+
+echo "\n[30] completion：组件属性名 / defer 四模式 / props 类型\n";
+$docAttr = docUri($tmpDir, 'comp-attr.htm');
+$attrLines = array(
+    "<!--{component }-->",
+    "<!--{component}-->",
+    "<!--{component name=\"card.htm\" c}-->",
+    "<!--{component name=\"card.htm\" defer=\"sc}-->",
+    "<!--{component name=\"card.htm\" defer=\"}-->",
+    "<!--{embed defer=}-->",
+    "<!--{component name=\"card.htm\" with=[\"k\" => }-->",
+    "<!--{template sub.htm }-->",
+    "<!--{props title=\"t\" count:}-->",
+    "<!--{props count:i}-->",
+    "<!--{ component ca}-->",
+    "<!--{ props count:nu}-->",
+);
+$attrTpl = implode("\n", $attrLines);
+$client->send(didOpen($docAttr, $attrTpl));
+$client->drainDiagnostics($docAttr);
+/** 第 $lineNo 行闭括号之前（已写内容末尾）的补全项 */
+$attrComplete = function ($id, $lineNo) use ($client, $docAttr, $attrLines) {
+    return completionAt($client, $docAttr, $id, $lineNo, strlen($attrLines[$lineNo]) - strlen('}-->'));
+};
+$deferModes = array('append', 'script', 'event', 'esi');
+$allAttrNames = array('name', 'with', 'cache', 'cache-key', 'cache-tags', 'defer');
+
+$items = $attrComplete(220, 0);
+$cursorChar = strlen($attrLines[0]) - strlen('}-->');
+check('component 空格后补全属性名：name / with / cache / cache-key / cache-tags / defer',
+    labelsOf($items) === $allAttrNames, json_encode($items, JSON_UNESCAPED_UNICODE));
+$cacheItem = itemLabeled($items, 'cache');
+check('属性项为片段补全：insertText 与 textEdit.newText 同为 cache="${1:3600}"，替换光标处零宽区间',
+    $cacheItem !== null && $cacheItem['insertTextFormat'] === 2
+    && $cacheItem['insertText'] === 'cache="${1:3600}"'
+    && $cacheItem['textEdit']['newText'] === $cacheItem['insertText']
+    && $cacheItem['textEdit']['range']['start']['line'] === 0
+    && $cacheItem['textEdit']['range']['start']['character'] === $cursorChar
+    && $cacheItem['textEdit']['range']['end']['line'] === 0
+    && $cacheItem['textEdit']['range']['end']['character'] === $cursorChar
+    && strpos($cacheItem['documentation']['value'], 'cache="3600"') !== false,
+    json_encode($cacheItem, JSON_UNESCAPED_UNICODE));
+$withItem = itemLabeled($items, 'with');
+check('with 属性项片段：with=${1:["k" => $v]}（$ 与 } 已按片段语法转义）',
+    $withItem !== null && $withItem['insertText'] === 'with=${1:["k" => \$v]}'
+    && strpos($withItem['documentation']['value'], 'with=["k" => $v]') !== false,
+    json_encode($withItem, JSON_UNESCAPED_UNICODE));
+$deferItem = itemLabeled($items, 'defer');
+$deferDoc = ($deferItem !== null && isset($deferItem['documentation']['value'])) ? $deferItem['documentation']['value'] : '';
+$deferDocOk = $deferItem !== null;
+foreach ($deferModes as $mode) {
+    if (strpos($deferDoc, '`' . $mode . '`') === false) {
+        $deferDocOk = false;
+    }
+}
+check('defer 属性项文档列出四模式取值（append / script / event / esi）', $deferDocOk,
+    json_encode($deferItem, JSON_UNESCAPED_UNICODE));
+
+$items = $attrComplete(221, 1);
+// 光标紧贴指令名：仍是「指令名补全」上下文（client 按已输入词过滤），不得混入属性项
+check('指令名后无空格不触发属性补全（仍为指令名补全，无属性项混入）',
+    in_array('component', labelsOf($items), true)
+    && array_intersect(labelsOf($items), array('name', 'with', 'cache-key', 'defer')) === array(),
+    json_encode(labelsOf($items), JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(222, 2);
+check('已写属性（name）不重复建议，前缀 c 过滤 → cache / cache-key / cache-tags',
+    labelsOf($items) === array('cache', 'cache-key', 'cache-tags'), json_encode($items, JSON_UNESCAPED_UNICODE));
+$cacheItem = itemLabeled($items, 'cache');
+check('前缀输入经 textEdit 覆盖替换（c → cache="…"）', $cacheItem !== null
+    && $cacheItem['textEdit']['range']['start']['character'] === strlen($attrLines[2]) - strlen('c}-->')
+    && $cacheItem['textEdit']['range']['end']['character'] === strlen($attrLines[2]) - strlen('}-->'),
+    json_encode($cacheItem, JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(223, 3);
+$scriptItem = itemLabeled($items, 'script');
+check('defer="sc → script（引号内取值补全，前缀过滤）',
+    labelsOf($items) === array('script') && $scriptItem !== null
+    && $scriptItem['textEdit']['newText'] === 'script' && $scriptItem['insertTextFormat'] === 1
+    && $scriptItem['textEdit']['range']['start']['character'] === strlen($attrLines[3]) - strlen('sc}-->')
+    && strpos($scriptItem['documentation']['value'], 'tpl_defer_allow_script') !== false,
+    json_encode($items, JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(224, 4);
+check('defer=" 后补全四模式取值（append / script / event / esi）', labelsOf($items) === $deferModes,
+    json_encode($items, JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(225, 5);
+check('embed 同义指令：不带引号的 defer= 同样补全四模式', labelsOf($items) === $deferModes,
+    json_encode($items, JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(226, 6);
+check('with=[…] 表达式内部不产属性噪音', $items === array(), json_encode($items, JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(227, 7);
+check('template 标签不在组件属性补全范围', $items === array(), json_encode($items, JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(228, 8);
+check('props 类型位置补全：九类型 + required',
+    labelsOf($items) === array('int', 'float', 'bool', 'string', 'array', 'object', 'callable', 'scalar', 'numeric', 'required'),
+    json_encode($items, JSON_UNESCAPED_UNICODE));
+$intItem = itemLabeled($items, 'int');
+check('props 类型项 detail 标注 props 类型，替换光标处零宽区间', $intItem !== null
+    && strpos($intItem['detail'], 'props 类型') !== false
+    && $intItem['textEdit']['range']['start']['character'] === strlen($attrLines[8]) - strlen('}-->')
+    && $intItem['textEdit']['range']['end']['character'] === strlen($attrLines[8]) - strlen('}-->'),
+    json_encode($intItem, JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(229, 9);
+check('props 类型前缀过滤（i → int）', labelsOf($items) === array('int'),
+    json_encode($items, JSON_UNESCAPED_UNICODE));
+// 指令名前带空白：替换区间按前缀在文档中的真实位置计算，不偏移
+$items = $attrComplete(250, 10);
+$cacheItem = itemLabeled($items, 'cache');
+check('指令名前有空白时属性前缀替换区间仍精确（ca → cache="…"）',
+    labelsOf($items) === array('cache', 'cache-key', 'cache-tags') && $cacheItem !== null
+    && $cacheItem['textEdit']['range']['start']['character'] === strlen($attrLines[10]) - strlen('ca}-->')
+    && $cacheItem['textEdit']['range']['end']['character'] === strlen($attrLines[10]) - strlen('}-->'),
+    json_encode($cacheItem, JSON_UNESCAPED_UNICODE));
+$items = $attrComplete(251, 11);
+$numericItem = itemLabeled($items, 'numeric');
+check('props：指令名前有空白时类型前缀替换区间精确（nu → numeric）',
+    labelsOf($items) === array('numeric') && $numericItem !== null
+    && $numericItem['textEdit']['range']['start']['character'] === strlen($attrLines[11]) - strlen('nu}-->'),
+    json_encode($numericItem, JSON_UNESCAPED_UNICODE));
+
+/* ------------------------------ 31. component / embed：with quickfix + with 关键字着色 ------------------------------ */
+
+echo "\n[31] component / embed：with 缺 = quickfix 与 with 关键字着色\n";
+$withCases = array(
+    array('comp-with.htm', "<!--{component name=\"a.htm\" with [\"k\"=>1]}-->x<!--{/component}-->", 'component'),
+    array('embed-with.htm', "<!--{embed name=\"a.htm\" with [\"k\"=>1]}-->x<!--{/embed}-->", 'embed'),
+);
+foreach ($withCases as $wi => $case) {
+    $docWI = docUri($tmpDir, $case[0]);
+    $client->send(didOpen($docWI, $case[1]));
+    $client->drainDiagnostics($docWI);
+    $withStart = posOf($case[1], 'with ', 0, false);
+    $fix = codeActionTitled($client, $docWI, 230 + $wi, 0, $withStart['character'], $withStart['character'] + 4, '为 with 传参补');
+    check("{$case[2]} 裸 with → 补 = quickfix（插入点紧随 with）", $fix !== null
+        && $fix['kind'] === 'quickfix'
+        && $fix['edit']['changes'][$docWI][0]['range']['start']['character'] === $withStart['character'] + 4
+        && $fix['edit']['changes'][$docWI][0]['range']['end']['character'] === $withStart['character'] + 4
+        && $fix['edit']['changes'][$docWI][0]['newText'] === '=',
+        json_encode($fix, JSON_UNESCAPED_UNICODE));
+    // 块已正确闭合：不得因闭合标签不在词汇表而误报「补闭合」
+    $bogusClose = null;
+    foreach (codeActionsAll($client, $docWI, 234 + $wi, 0, 0, 10) as $act) {
+        if (isset($act['title']) && strpos($act['title'], '补闭合') !== false) {
+            $bogusClose = $act['title'];
+        }
+    }
+    check("{$case[2]} 块已正确闭合：不产生误报的「补闭合」quickfix", $bogusClose === null,
+    $bogusClose === null ? '' : '误报动作：' . $bogusClose);
+}
+// 引号内的 with 文本不误报；合法 with= 不误报
+$docWQ = docUri($tmpDir, 'comp-with-ok.htm');
+$client->send(didOpen($docWQ, "<!--{component name=\"a.htm\" title=\"go with me\" with=[\"k\"=>1]}-->x<!--{/component}-->"));
+$client->drainDiagnostics($docWQ);
+$fix = codeActionTitled($client, $docWQ, 232, 0, 0, 60, 'with');
+check('component：属性值里的 with 文本与合法 with= 均不产生 quickfix', $fix === null,
+    json_encode($fix, JSON_UNESCAPED_UNICODE));
+
+// template 回归：与引擎口径一致——首参数（路径 token）不参与裸 with 判定
+$docTW = docUri($tmpDir, 'tpl-with-path.htm');
+$tplWithTpl = "<!--{template with.htm with [\"k\"=>1]}-->";
+$client->send(didOpen($docTW, $tplWithTpl));
+$client->drainDiagnostics($docTW);
+$secondWith = posOf($tplWithTpl, 'with', 1, false);
+$fix = codeActionTitled($client, $docTW, 235, 0, 0, 40, '为 with 传参补');
+check('template：路径 token（with.htm）不误报，其后的裸 with 仍被识别', $fix !== null
+    && $fix['edit']['changes'][$docTW][0]['range']['start']['character'] === $secondWith['character'] + 4,
+    json_encode($fix, JSON_UNESCAPED_UNICODE));
+$docTP = docUri($tmpDir, 'tpl-path-with.htm');
+$client->send(didOpen($docTP, "<!--{template with a.htm}-->"));
+$client->drainDiagnostics($docTP);
+$fix = codeActionTitled($client, $docTP, 236, 0, 0, 26, 'with');
+check('template：首参数本身是 with 词形时引擎不视为缺 =（剔除路径 token），不误报', $fix === null,
+    json_encode($fix, JSON_UNESCAPED_UNICODE));
+
+$docSemC = docUri($tmpDir, 'comp-sem.htm');
+$semCompTpl = "<!--{component name=\"a.htm\" with=[\"k\" => \$v]}-->x<!--{/component}-->\n"
+    . "<!--{embed name=\"a.htm\" title=\"go with me\" data-with=\"1\"}-->y<!--{/embed}-->";
+$client->send(didOpen($docSemC, $semCompTpl));
+$client->drainDiagnostics($docSemC);
+$client->send(array(
+    'jsonrpc' => '2.0', 'id' => 233, 'method' => 'textDocument/semanticTokens/full',
+    'params' => array('textDocument' => array('uri' => $docSemC)),
+));
+$resp = $client->waitResponse(233);
+$semData = ($resp !== null && isset($resp['result']['data']) && is_array($resp['result']['data']))
+    ? $resp['result']['data'] : array();
+$deltaOk = true;
+$decoded = decodeSemanticTokens($semData, $deltaOk);
+$expectedTokens = array(
+    tokAt($semCompTpl, 'component', 0),      // 第 0 行：directive
+    tokAt($semCompTpl, '"a.htm"', 4, 0),     // name 值 → string
+    tokAt($semCompTpl, 'with', 6, 0),        // with → keyword
+    tokAt($semCompTpl, '"k"', 4),            // with 表达式内的键 → string
+    tokAt($semCompTpl, '/component', 1),     // 闭合 → directiveClose
+    tokAt($semCompTpl, 'embed', 0),          // 第 1 行：directive
+    tokAt($semCompTpl, '"a.htm"', 4, 1),     // name 值 → string
+    tokAt($semCompTpl, '"go with me"', 4),   // 字符串内的 with 不着 keyword
+    tokAt($semCompTpl, '"1"', 4),            // data-with 的值 → string（属性名尾段 with 不误着色）
+    tokAt($semCompTpl, '/embed', 1),         // 闭合 → directiveClose
+);
+check('semanticTokens：component / embed 参数内的 with 着 keyword；字符串内与 data-with 中的 with 不误着色',
+    $deltaOk && $decoded === $expectedTokens,
+    '解码结果：' . json_encode($decoded) . "\n    期望：" . json_encode($expectedTokens));
+$keywordCount = 0;
+foreach ($decoded as $t) {
+    if ($t['type'] === 6) {
+        $keywordCount++;
+    }
+}
+check('全文档 keyword token 仅 1 个（真实的 with）', $keywordCount === 1, json_encode($decoded));
+
+/* ------------------------------ 32. EngineBridge：Zpte 优先 / 旧名回退 ------------------------------ */
+
+echo "\n[32] EngineBridge 诊断入口：Zpte::validateDetailed 优先、旧名 Zandy_Template 回退（引擎桩）\n";
+$stubDir = rtrim(sys_get_temp_dir(), '/') . '/zpte-lsp-e2e-stubs-' . getmypid();
+if (!is_dir($stubDir) && !mkdir($stubDir, 0777, true)) {
+    fwrite(STDERR, "无法创建引擎桩目录：{$stubDir}\n");
+    exit(2);
+}
+$stubDoc = "首行\nSTUB-MARK 第二行\n第三行";
+$stubOldOnly = <<<'EOT'
+<?php
+// 引擎桩（旧类名）：仅提供 Zandy_Template::validateDetailed——模拟 v1.21.0 之前的引擎
+class Zandy_Template
+{
+    public static function validateDetailed($template)
+    {
+        if (strpos($template, 'STUB-MARK') === false) {
+            return array();
+        }
+        return array(array(
+            'code' => 'STUB001', 'level' => 'error', 'line' => 2,
+            'message' => '旧名入口诊断', 'suggestion' => '旧名入口建议',
+        ));
+    }
+}
+EOT;
+$stubBoth = <<<'EOT'
+<?php
+// 引擎桩（新旧类名并存）：两入口返回不同诊断码，验证 Zpte 优先
+class Zpte
+{
+    public static function validateDetailed($template)
+    {
+        if (strpos($template, 'STUB-MARK') === false) {
+            return array();
+        }
+        return array(array(
+            'code' => 'STUB002', 'level' => 'warning', 'line' => 3,
+            'message' => '新名入口诊断', 'suggestion' => '新名入口建议',
+        ));
+    }
+}
+class Zandy_Template
+{
+    public static function validateDetailed($template)
+    {
+        return array(array(
+            'code' => 'STUB001', 'level' => 'error', 'line' => 1,
+            'message' => '旧名入口诊断', 'suggestion' => '',
+        ));
+    }
+}
+EOT;
+$stubNeither = <<<'EOT'
+<?php
+// 引擎桩（无诊断类）：加载后既无 Zpte 也无 Zandy_Template
+function zpte_stub_nothing()
+{
+    return true;
+}
+EOT;
+$oldOnly = runEngineStub($serverScript, $stubDir, 'old-only', $stubOldOnly, $stubDoc);
+check('仅旧类名的引擎：回退 Zandy_Template::validateDetailed（诊断内容照常映射）',
+    $oldOnly['initialized'] && is_array($oldOnly['diagnostics']) && count($oldOnly['diagnostics']) === 1
+    && $oldOnly['diagnostics'][0]['code'] === 'STUB001'
+    && $oldOnly['diagnostics'][0]['severity'] === 1
+    && $oldOnly['diagnostics'][0]['range']['start']['line'] === 1
+    && strpos($oldOnly['diagnostics'][0]['message'], '旧名入口诊断') !== false
+    && strpos($oldOnly['diagnostics'][0]['message'], '建议：旧名入口建议') !== false,
+    json_encode($oldOnly, JSON_UNESCAPED_UNICODE));
+check('仅旧类名的引擎：STDERR 记录实际入口 Zandy_Template::validateDetailed',
+    strpos($oldOnly['log'], 'Zandy_Template::validateDetailed') !== false
+    && strpos($oldOnly['log'], 'Zpte::validateDetailed') === false,
+    $oldOnly['log']);
+$both = runEngineStub($serverScript, $stubDir, 'both', $stubBoth, $stubDoc);
+check('新旧类名并存的引擎：优先走 Zpte::validateDetailed（得到新入口诊断）',
+    $both['initialized'] && is_array($both['diagnostics']) && count($both['diagnostics']) === 1
+    && $both['diagnostics'][0]['code'] === 'STUB002'
+    && $both['diagnostics'][0]['severity'] === 2
+    && $both['diagnostics'][0]['range']['start']['line'] === 2,
+    json_encode($both, JSON_UNESCAPED_UNICODE));
+check('新旧类名并存的引擎：STDERR 记录实际入口 Zpte::validateDetailed',
+    strpos($both['log'], 'Zpte::validateDetailed') !== false
+    && strpos($both['log'], 'Zandy_Template::validateDetailed') === false,
+    $both['log']);
+$neither = runEngineStub($serverScript, $stubDir, 'neither', $stubNeither, $stubDoc);
+check('无诊断类的引擎文件：加载失败降级为零诊断且服务存活（请求有响应）',
+    $neither['initialized'] && $neither['diagnostics'] === array()
+    && strpos($neither['log'], '引擎加载失败') !== false,
+    json_encode($neither, JSON_UNESCAPED_UNICODE));
+// 桩目录为本次运行自建：用完即清
+foreach (glob($stubDir . '/*') as $f) {
+    @unlink($f);
+}
+@rmdir($stubDir);
+
 /* ------------------------------ 11. shutdown → exit ------------------------------ */
 
 echo "\n[11] shutdown → exit 优雅退出\n";
@@ -1487,6 +2220,10 @@ $stderrLog = is_file($stderrFile) ? file_get_contents($stderrFile) : '';
 check('STDERR 中文日志（含启动与引擎加载记录）', strpos($stderrLog, '已启动') !== false
     && strpos($stderrLog, '引擎诊断后端已加载') !== false,
     $stderrLog !== '' ? '' : 'stderr 为空');
+check('引擎诊断入口：真实引擎（新旧类名并存）走 Zpte::validateDetailed',
+    strpos($stderrLog, 'Zpte::validateDetailed') !== false
+    && strpos($stderrLog, 'Zandy_Template::validateDetailed') === false,
+    $stderrLog);
 
 /* ------------------------------ 12. 自定义定界符（独立 server 实例） ------------------------------ */
 
@@ -1608,6 +2345,127 @@ $customLog = is_file($customStderr) ? file_get_contents($customStderr) : '';
 check('自定义 server：STDERR 记录定界符配置生效', strpos($customLog, '定界符配置生效') !== false
     && strpos($customLog, '[%') !== false,
     $customLog !== '' ? '' : 'stderr 为空');
+
+/* ------------------------------ 33. 文档口径机械校验 ------------------------------ */
+
+echo "\n[33] 文档口径机械校验（README / CHANGELOG）\n";
+$readme = file_get_contents($root . '/README.md');
+$changelog = file_get_contents($root . '/CHANGELOG.md');
+$dispatchSrc = file_get_contents($root . '/src/Server.php') . file_get_contents($root . '/src/Handlers.php');
+
+// 1) pull 诊断行：中英各一条（此前英文 / 中文各重复一行）
+check('README：pull 诊断行中英各一条（重复诊断行已清理）',
+    substr_count($readme, '`textDocument/diagnostic` (pull)') === 1
+    && substr_count($readme, '`textDocument/diagnostic`（pull）') === 1);
+
+// 2) 过期限制：pull 诊断已作为 opt-in 提供，不再声称「不提供」
+check('README：不再声称不提供 pull 诊断接口',
+    strpos($readme, 'pull-style interface is provided') === false
+    && strpos($readme, '拉取式接口') === false);
+
+// 3) 诊断入口口径：Zpte 优先 + 旧名回退（中英各说明：概述段写入口与回退，诊断行写入口）
+check('README：诊断入口写明 Zpte::validateDetailed() 并注明旧名回退',
+    substr_count($readme, '`Zpte::validateDetailed()`') === 4
+    && substr_count($readme, '`Zandy_Template::validateDetailed()`') === 2,
+    'Zpte 出现 ' . substr_count($readme, '`Zpte::validateDetailed()`') . ' 次（期望 4），旧名出现 '
+    . substr_count($readme, '`Zandy_Template::validateDetailed()`') . ' 次（期望 2）');
+
+// 4) 能力清单首列的 LSP 方法均在 server 分发表中（文档不声明未实现的方法）
+$rowsByMethod = array();
+foreach (explode("\n", $readme) as $line) {
+    if (preg_match('/^\| `((?:textDocument|workspace|documentLink)\/[^`]+)`/', $line, $rm)) {
+        $rowsByMethod[$rm[1]][] = $line;
+    }
+}
+$unknownMethods = array();
+foreach (array_keys($rowsByMethod) as $method) {
+    // 合并书写形态展开为三个方法
+    $candidates = array($method);
+    if ($method === 'textDocument/didOpen/didChange/didClose') {
+        $candidates = array('textDocument/didOpen', 'textDocument/didChange', 'textDocument/didClose');
+    }
+    foreach ($candidates as $candidate) {
+        if (strpos($dispatchSrc, "'" . $candidate . "'") === false) {
+            $unknownMethods[] = $candidate;
+        }
+    }
+}
+check('README：能力清单出现的 LSP 方法均有 server 分发实现', count($rowsByMethod) > 10 && $unknownMethods === array(),
+    json_encode($unknownMethods));
+
+// 5) CHANGELOG：版本标题无重复（两段 0.6.1 已合并）
+$headings = array();
+if (preg_match_all('/^## (.+)$/m', $changelog, $hm)) {
+    $headings = $hm[1];
+}
+$release061 = array();
+foreach ($headings as $heading) {
+    if (strpos($heading, '0.6.1') === 0) {
+        $release061[] = $heading;
+    }
+}
+check('CHANGELOG：版本标题无重复（0.6.1 仅一段）',
+    count($headings) === count(array_unique($headings)) && count($release061) === 1,
+    json_encode($headings, JSON_UNESCAPED_UNICODE));
+
+// 6) 本次对齐的能力在中英两栏能力表均有记载（与上方用例一一对应；行集沿用第 4 项）
+$rowTerms = array(
+    'textDocument/definition' => array('component', 'embed'),
+    'textDocument/documentLink' => array('component', 'embed'),
+    'textDocument/references' => array('component', 'embed'),
+    'textDocument/inlayHint' => array('component', 'embed'),
+    'textDocument/completion' => array('props', 'defer'),
+    'textDocument/codeAction' => array('component', 'embed'),
+    'textDocument/semanticTokens/full' => array('component', 'embed'),
+);
+$docRowOk = true;
+$docRowDetail = array();
+foreach ($rowTerms as $method => $terms) {
+    $rows = isset($rowsByMethod[$method]) ? $rowsByMethod[$method] : array();
+    if (count($rows) !== 2) {
+        $docRowOk = false;
+        $docRowDetail[] = $method . ' 行数 ' . count($rows);
+        continue;
+    }
+    foreach ($rows as $row) {
+        foreach ($terms as $term) {
+            if (strpos($row, $term) === false) {
+                $docRowOk = false;
+                $docRowDetail[] = $method . ' 缺 ' . $term;
+            }
+        }
+    }
+}
+check('README：component / embed / props / defer 能力在中英能力表均有对应行', $docRowOk,
+    implode('；', $docRowDetail));
+
+// 7) Markdown 表格列数一致：各行未转义管道数须与所在表头相同（代码跨度内的管道同样分列，须写成 \|）
+$tableOk = true;
+$tableDetail = '';
+$inFence = false;
+$headerPipes = null;
+foreach (explode("\n", $readme) as $no => $line) {
+    if (strpos($line, '```') === 0) {
+        $inFence = !$inFence;
+        $headerPipes = null;
+        continue;
+    }
+    if ($inFence) {
+        continue;
+    }
+    if (strpos($line, '|') === 0) {
+        $pipes = substr_count(preg_replace('/\\\\\|/', '', $line), '|');
+        if ($headerPipes === null) {
+            $headerPipes = $pipes;
+        } elseif ($pipes !== $headerPipes) {
+            $tableOk = false;
+            $tableDetail .= '第 ' . ($no + 1) . ' 行（' . $pipes . ' ≠ 表头 ' . $headerPipes . '）；';
+        }
+    } else {
+        $headerPipes = null;
+    }
+}
+check('README：Markdown 表格各行列数与表头一致（代码跨度内的管道已转义）', $tableOk, $tableDetail);
 
 echo "\n────────────────────────────────\n";
 echo "通过 {$passCount} 项，失败 {$failCount} 项\n";

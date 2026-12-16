@@ -1,5 +1,5 @@
 {
-  "$comment": "ZPTE 模板语言补全/悬停的唯一数据源（zpte-language-server）。本文件为 zpte-vscode 仓库 data/zpte.json v0.3.0 的副本，后续在本仓库独立演进；清单须与引擎仓库 php-template-engine 保持一致：Template.php 的 testTypeNames()、registerDirective 内置保留清单，以及 plugins/*.php 的 registerFunction/registerDirective 注册名。漂移检测：本仓库 scripts/check-data.mjs 直接对照引擎源码，不经过 zpte-vscode。",
+  "$comment": "ZPTE 模板语言补全/悬停的唯一数据源（zpte-language-server）。本文件为 zpte-vscode 仓库 data/zpte.json v0.3.0 的副本，后续在本仓库独立演进；清单须与引擎仓库 php-template-engine 保持一致：Template.php 的 testTypeNames()、registerDirective 内置保留清单，以及 plugins/*.php 的 registerFunction/registerDirective 注册名。漂移检测：本仓库 scripts/check-data.mjs 直接对照引擎源码，不经过 zpte-vscode。补充口径：插件块指令（block:true）按内核通用配对收录「/名」闭合条目；编译期内部指令（__zpte_ 前缀）不收录；component 的 attributes 与 props 的 types / reserved 为结构化字段（供补全使用，并对照 plugins/component.php 校验），同义指令以 aliasOf 复用属性表。",
   "languageId": "zpte",
   "version": "0.6.1",
   "delimiters": {
@@ -631,15 +631,107 @@
     },
     {
       "name": "component",
-      "syntax": "<!--{component name=\"x.htm\" k=\"v\"}-->…<!--{/component}-->",
-      "args": "name=\"x.htm\" k=\"v\"",
+      "syntax": "<!--{component name=\"x.htm\" k=\"v\" with=[…] cache=\"秒数\" cache-key=\"…\" cache-tags=\"…\" defer}-->…<!--{/component}-->",
+      "args": "name=\"x.htm\" k=\"v\"（可选 with=[…] / cache=\"秒数\" cache-key=\"…\" cache-tags=\"…\" / defer 或 defer=\"append|script|event|esi\"）",
       "block": true,
       "plugin": "component",
       "desc": {
-        "zh": "组件调用（v1.19，builtin 自动加载）：name 为组件模板路径（tplDir 相对）；其余 k=\"v\" 字符串标量属性注入组件模板作用域。嵌套深度上限 64 层（自引用无限递归编译期拦截）。",
-        "en": "Component invocation (v1.19, auto-loaded builtin): name is the component template path (tplDir-relative); other k=\"v\" string-scalar attributes are injected into the component template scope. Nesting depth capped at 64 (self-referencing recursion halts)."
+        "zh": "组件调用（v1.19，builtin 自动加载）：name 为组件模板路径（tplDir 相对）；k=\"v\" 字符串标量属性与 with=[…] 表达式传参（v1.21.1，对齐 template；同写时 k=\"v\" 覆盖同名键）注入组件模板作用域，组件模板可用 props 声明契约。消费方块体内的 slot 与直写 block 同权注入；embed / component 可直接覆盖无 extends 骨架中的 block 标记（v1.21.1 骨架覆盖，需 template-inheritance 插件；非组件直渲时 block 仍不输出），注入内容里的 parent 展开为骨架同名 block / slot 默认内容。cache=\"秒数\" / cache-key / cache-tags（v1.22.0）启用组件级输出缓存（要求纯静态组件体）；defer 或 defer=\"append|script|event|esi\"（v1.22.0，需 component-defer 插件）流式延迟交付，配合 Zpte::stream() / outStream()。嵌套深度上限 64 层（运行期拦截自引用无限递归）。",
+        "en": "Component invocation (v1.19, auto-loaded builtin): name is the component template path (tplDir-relative); k=\"v\" string-scalar attributes and with=[…] expression passing (v1.21.1, aligned with template; k=\"v\" overrides same-named keys) are injected into the component template scope, and the component template may declare a props contract. slot tags and block tags written directly in the consumer body are injected with equal standing; embed / component can override block tags of a skeleton without extends (v1.21.1 skeleton override, requires the template-inheritance plugin; block still emits nothing when rendered outside a component), and parent inside injected content expands to the skeleton's same-named block / slot default. cache=\"seconds\" / cache-key / cache-tags (v1.22.0) enable component-level output caching (purely static component body required); defer or defer=\"append|script|event|esi\" (v1.22.0, requires the component-defer plugin) enables streaming deferred delivery together with Zpte::stream() / outStream(). Nesting depth capped at 64 (self-referencing infinite recursion halts at runtime)."
       },
-      "sample": "<!--{component name=\"alert.htm\" type=\"danger\"}-->…<!--{/component}-->"
+      "sample": "<!--{component name=\"card.htm\" title=\"标题\" with=[\"items\" => $list]}-->\n  默认槽内容\n  <!--{slot name=\"footer\"}-->页脚<!--{/slot}-->\n<!--{/component}-->\n<!--{component name=\"notice.htm\" cache=\"3600\" cache-tags=\"notice\" defer}-->静态兜底内容<!--{/component}-->",
+      "attributes": [
+        {
+          "name": "name",
+          "args": "x.htm",
+          "desc": {
+            "zh": "组件模板路径（tplDir 相对，同 template / include；无扩展名自动补 .htm）。缺省时组件不渲染，输出占位注释。",
+            "en": "Component template path (tplDir-relative like template / include; .htm is appended when the extension is missing). Without it the component is not rendered and a placeholder comment is emitted."
+          }
+        },
+        {
+          "name": "with",
+          "args": "[\"k\" => $v]",
+          "desc": {
+            "zh": "表达式传参（v1.21.1，对齐 template 的 with=）：with=[…] / array(…) / $expr；与 k=\"v\" 同写时 k=\"v\" 覆盖同名键。表达式须通过沙箱 / 策略校验。",
+            "en": "Expression passing (v1.21.1, aligned with template's with=): with=[…] / array(…) / $expr; when combined with k=\"v\", the k=\"v\" literal overrides same-named keys. The expression must pass the sandbox / policy checks."
+          }
+        },
+        {
+          "name": "cache",
+          "args": "3600",
+          "desc": {
+            "zh": "组件级输出缓存的 TTL 秒数（v1.22.0）：正整数、$变量 或含 {$var} 的表达式才启用；要求纯静态组件体（动态数据经 with / props 传入）。",
+            "en": "TTL in seconds of the component-level output cache (v1.22.0): enabled only for a positive integer, a $variable or a {$var} expression; the component body must be purely static (pass dynamic data via with / props)."
+          }
+        },
+        {
+          "name": "cache-key",
+          "args": "key",
+          "desc": {
+            "zh": "显式缓存键片段（v1.22.0）：字面量、$变量 或 {$var} 纯变量插值；缺省时缓存键由模板 / 骨架 / 依赖链 / 引擎配置 / attrs 摘要自动生成。",
+            "en": "Explicit cache key fragment (v1.22.0): a literal, a $variable or {$var} plain-variable interpolation; when omitted the key is derived from the template / skeleton / dependency chain / engine config / attrs digest."
+          }
+        },
+        {
+          "name": "cache-tags",
+          "args": "tag1,tag2",
+          "desc": {
+            "zh": "缓存标签（v1.22.0，逗号分隔），供 zpte_clear_cache_by_tag 按标签批量清理。",
+            "en": "Cache tags (v1.22.0, comma-separated) for bulk clearing via zpte_clear_cache_by_tag."
+          }
+        },
+        {
+          "name": "defer",
+          "args": "append",
+          "desc": {
+            "zh": "流式延迟交付（v1.22.0，需加载 component-defer 插件）：裸 defer 等同 defer=\"append\"；取值见下，配合 Zpte::stream() / outStream() 使用。",
+            "en": "Streaming deferred delivery (v1.22.0, requires the component-defer plugin): a bare defer equals defer=\"append\"; see the values below, used together with Zpte::stream() / outStream()."
+          },
+          "values": [
+            {
+              "value": "append",
+              "desc": {
+                "zh": "默认：零 JS 顺序分块——首屏保留注释占位，慢组件随后逐块输出原始 HTML。",
+                "en": "Default: zero-JS ordered chunks — the first screen keeps a comment placeholder and slow components emit raw HTML chunk by chunk afterwards."
+              }
+            },
+            {
+              "value": "script",
+              "desc": {
+                "zh": "回填脚本原位替换占位：须显式开启 tpl_defer_allow_script=true（严格 true），CSP 场景配 tpl_defer_csp_nonce。",
+                "en": "In-place replacement through a backfill script: must be enabled explicitly with tpl_defer_allow_script=true (strictly true); set tpl_defer_csp_nonce under CSP."
+              }
+            },
+            {
+              "value": "event",
+              "desc": {
+                "zh": "独立 SSE 端点专用：强制 emitHead => false，输出 id / data 帧并以 event: zpte-done 结束（tpl_defer_event_format='jsonl' 时输出 JSONL）。",
+                "en": "Dedicated to a standalone SSE endpoint: forces emitHead => false, emits id / data frames and ends with event: zpte-done (JSONL when tpl_defer_event_format='jsonl')."
+              }
+            },
+            {
+              "value": "esi",
+              "desc": {
+                "zh": "输出 HMAC-SHA256 签名（含过期时间）的 include 注释，边缘侧回源；须配置 tpl_defer_secret，不支持与 cache 同写。",
+                "en": "Emits an HMAC-SHA256 signed (with expiry) include comment for edge-side origin fetches; requires tpl_defer_secret and cannot be combined with cache."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "/component",
+      "syntax": "<!--{/component}-->",
+      "args": "",
+      "block": false,
+      "plugin": "component",
+      "desc": {
+        "zh": "闭合 component 块：标签体为默认槽内容（或其中直写的 slot / block 注入），在消费方作用域先渲染后注入组件模板。",
+        "en": "Closes a component block: the tag body is the default slot content (or the slot / block injections written directly inside it), rendered in the consumer scope first and then injected into the component template."
+      },
+      "sample": "<!--{component name=\"alert.htm\"}-->默认槽内容<!--{/component}-->"
     },
     {
       "name": "slot",
@@ -654,16 +746,70 @@
       "sample": "<!--{slot name=\"footer\"}-->默认值<!--{/slot}-->"
     },
     {
-      "name": "embed",
-      "syntax": "<!--{embed name=\"x.htm\" k=\"v\"}-->…<!--{/embed}-->",
-      "args": "name=\"x.htm\" k=\"v\"",
-      "block": true,
+      "name": "/slot",
+      "syntax": "<!--{/slot}-->",
+      "args": "",
+      "block": false,
       "plugin": "component",
       "desc": {
-        "zh": "component 的同义指令（v1.19）：语义与 component 完全一致。",
-        "en": "Synonym directive of component (v1.19): identical semantics."
+        "zh": "闭合 slot 块：块内为槽内容（消费方 = 注入内容；组件模板 = 未注入时的默认值）。",
+        "en": "Closes a slot block: the body is the slot content (consumer side = injected content; component side = default when nothing is injected)."
       },
-      "sample": "<!--{embed name=\"card.htm\" title=\"Hi\"}-->…<!--{/embed}-->"
+      "sample": "<!--{slot name=\"footer\"}-->页脚<!--{/slot}-->"
+    },
+    {
+      "name": "embed",
+      "syntax": "<!--{embed name=\"x.htm\" k=\"v\" with=[…] cache=\"秒数\" cache-key=\"…\" cache-tags=\"…\" defer}-->…<!--{/embed}-->",
+      "args": "name=\"x.htm\" k=\"v\"（同 component：可选 with=[…] / cache=\"秒数\" cache-key=\"…\" cache-tags=\"…\" / defer 或 defer=\"append|script|event|esi\"）",
+      "block": true,
+      "plugin": "component",
+      "aliasOf": "component",
+      "desc": {
+        "zh": "component 的同义指令（v1.19）：语义与 component 完全一致——name 组件模板路径、k=\"v\" / with=[…] 传参、slot / block 注入与骨架覆盖、cache / cache-key / cache-tags 组件级缓存、defer 四模式（append / script / event / esi）流式延迟交付均同等可用（属性说明见 component）。",
+        "en": "Synonym directive of component (v1.19): identical semantics — the name component path, k=\"v\" / with=[…] passing, slot / block injection with skeleton override, cache / cache-key / cache-tags component caching and the four defer modes (append / script / event / esi) all work the same way (attribute docs under component)."
+      },
+      "sample": "<!--{embed name=\"card.htm\" title=\"Hi\" defer=\"append\"}-->\n  默认槽内容\n<!--{/embed}-->"
+    },
+    {
+      "name": "/embed",
+      "syntax": "<!--{/embed}-->",
+      "args": "",
+      "block": false,
+      "plugin": "component",
+      "desc": {
+        "zh": "闭合 embed 块（component 同义指令的闭合标签，语义同 /component）。",
+        "en": "Closes an embed block (closing tag of the component synonym; same semantics as /component)."
+      },
+      "sample": "<!--{embed name=\"card.htm\"}-->默认槽内容<!--{/embed}-->"
+    },
+    {
+      "name": "props",
+      "syntax": "<!--{props 名[:类型[|…]][|required][=\"默认值\"] …}-->",
+      "args": "title=\"未命名\" count:int=\"0\" tags:array kind:required",
+      "block": false,
+      "plugin": "component",
+      "types": [
+        "int",
+        "float",
+        "bool",
+        "string",
+        "array",
+        "object",
+        "callable",
+        "scalar",
+        "numeric"
+      ],
+      "reserved": [
+        "name",
+        "key",
+        "with",
+        "only"
+      ],
+      "desc": {
+        "zh": "组件 props 契约声明（v1.21.2，写在组件模板内）：空白分隔多项，每项「属性名[:类型[|…]][|required][=\"默认值\"]」。类型白名单 int / float / bool / string / array / object / callable / scalar / numeric（多类型用 | 组合，required 为必填修饰）；渲染前应用契约——调用方未传取默认值（int / float / bool 字面量自动转型，array 无值默认 array()，其余无值默认 null），缺必填属性或类型不符即报错。本指令编译期零输出；name / key / with / only 为保留字不可声明。",
+        "en": "Component props contract declaration (v1.21.2, written inside the component template): whitespace-separated items of the form \"name[:type[|…]][|required][=\"default\"]\". Types are whitelisted to int / float / bool / string / array / object / callable / scalar / numeric (combine with |; required marks a mandatory prop); the contract is applied before rendering — props the caller did not pass fall back to defaults (int / float / bool literals are coerced, array without a value defaults to array(), others default to null), and a missing required prop or a type mismatch raises an error. The directive itself emits nothing at compile time; name / key / with / only are reserved words and cannot be declared."
+      },
+      "sample": "<!--{props title=\"未命名\" count:int=\"0\" tags:array id:required}-->\n<div class=\"alert\">{$title}（{$count}）</div>"
     },
     {
       "name": "debug-bar",

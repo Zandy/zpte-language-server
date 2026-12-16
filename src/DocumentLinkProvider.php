@@ -1,12 +1,17 @@
 <?php
 /**
- * textDocument/documentLink（include / include_once / template / extends 路径可点击跳转）
+ * textDocument/documentLink（include / include_once / template / extends / component / embed 路径可点击跳转）
  *
  * 扫描文档中的路径指令标签，解析目标模板文件（tplDir + 自动补 .htm + 越界防护，
  * 与 definition 同一解析实现），产出 DocumentLink：
  *   - range：路径参数区间（不含引号）
  *   - target：目标文件 URI
- * 解析失败（文件不存在 / 越界）的路径不产链接；literal 保护区内的标签不产链接。
+ * 路径形态两类：template / include / include_once / extends 取首参数；component / embed
+ * （同义指令）取 name="…" 属性值。解析失败（文件不存在 / 越界）的路径不产链接；
+ * literal 保护区内的标签不产链接。
+ *
+ * 本类同时是「模板路径参数」提取的共享实现：definition / references / inlayHint
+ * 经 templatePathArg / parsePathArg / parseNameArg 取同一路径与区间，保证四项能力同权。
  */
 
 class ZpteLsp_DocumentLinkProvider
@@ -14,11 +19,14 @@ class ZpteLsp_DocumentLinkProvider
     /** 惰性解析阈值：tplDir 文件数超过该值时 documentLink 只带 data，目标经 resolve 补齐 */
     const LAZY_THRESHOLD = 300;
 
-    /** @var array 支持路径跳转的指令清单（与 DefinitionProvider 一致） */
+    /** @var array 路径指令清单（与 DefinitionProvider 一致）：首参数即模板路径 */
+    const PATH_DIRECTIVES = array('template', 'include', 'include_once', 'extends');
+
+    /** @var array 组件指令（component / embed 同义）：组件模板路径写在 name="…" 属性 */
+    const COMPONENT_DIRECTIVES = array('component', 'embed');
+
     /** @var bool|null 惰性解析判定缓存（null = 未探测） */
     private $lazyCache;
-
-    private $pathDirectives = array('template', 'include', 'include_once', 'extends');
 
     /** @var string 模板根目录（空串 = 未配置） */
     private $tplDir;
@@ -67,10 +75,7 @@ class ZpteLsp_DocumentLinkProvider
                 continue; // literal 内容不产链接
             }
             $name = ltrim($tag['name'], '/');
-            if (!in_array($name, $this->pathDirectives, true)) {
-                continue;
-            }
-            $arg = self::parsePathArg($text, $tag, $logicRightLen);
+            $arg = self::templatePathArg($text, $tag, $name, $logicRightLen);
             if ($arg === null) {
                 continue;
             }
@@ -172,5 +177,94 @@ class ZpteLsp_DocumentLinkProvider
         $start = $bodyStart + $skippedWs + strlen($m[1][0]) + $m[2][1];
         $end = $start + strlen($path);
         return array('path' => $path, 'start' => $start, 'end' => $end);
+    }
+
+    /**
+     * 路径指令 / 组件指令的模板路径参数与区间（字节偏移）——definition / references /
+     * inlayHint / documentLink 共用的统一入口
+     *
+     * template / include / include_once / extends 取首参数；component / embed 取
+     * name="…" 属性（闭合标签无路径）；其余指令与非路径形态返回 null。
+     *
+     * @param string $text 文档全文
+     * @param array $tag 逻辑标签（scanDocument 产出）
+     * @param string $name 指令名（不含闭合斜线）
+     * @param int $logicRightLen 右定界符字节长度
+     * @return array|null {path:string, start:int, end:int}
+     */
+    public static function templatePathArg($text, $tag, $name, $logicRightLen)
+    {
+        if (in_array($name, self::PATH_DIRECTIVES, true)) {
+            return self::parsePathArg($text, $tag, $logicRightLen);
+        }
+        if (in_array($name, self::COMPONENT_DIRECTIVES, true) && !$tag['isClose']) {
+            return self::parseNameArg($text, $tag, $logicRightLen);
+        }
+        return null;
+    }
+
+    /**
+     * component / embed 标签的 name="…" 属性路径与区间（字节偏移）
+     *
+     * @param string $text 文档全文
+     * @param array $tag 逻辑标签（scanDocument 产出）
+     * @param int $logicRightLen 右定界符字节长度
+     * @return array|null {path:string, start:int, end:int}
+     */
+    public static function parseNameArg($text, $tag, $logicRightLen)
+    {
+        $attr = self::findNameAttr($text, $tag['nameEnd'], $tag['end'] - $logicRightLen);
+        return ($attr !== null && $attr['path'] !== '') ? $attr : null;
+    }
+
+    /**
+     * 在 [$from, $to) 区间内查找 name="…" 属性（引号感知顶层扫描）
+     *
+     * 对齐引擎 zpte_scan_directive_name_attr：引号字符串内的 name 文本不算属性
+     * （如 title="see name='evil.htm'"），词首守卫排除 data-name / x_name 尾段。
+     *
+     * @param string $text 文档全文
+     * @param int $from 区间起点（字节偏移）
+     * @param int $to 区间终点（字节偏移，不含）
+     * @return array|null {path:string, start:int, end:int}（path 为引号内原文，可为空串）
+     */
+    public static function findNameAttr($text, $from, $to)
+    {
+        // 只在区间内扫描：标签内引号未闭合时不得越界匹配到后文的引号
+        $region = (string)substr($text, $from, max(0, min($to, strlen($text)) - $from));
+        $len = strlen($region);
+        $quote = null;
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $region[$i];
+            if ($quote !== null) {
+                if ($ch === '\\' && $i + 1 < $len) {
+                    $i += 1; // 跳过转义字符（循环自增再进一位）
+                } elseif ($ch === $quote) {
+                    $quote = null;
+                }
+                continue;
+            }
+            if ($ch === '"' || $ch === "'") {
+                $quote = $ch;
+                continue;
+            }
+            if (($ch === 'n' || $ch === 'N') && ($i === 0 || !preg_match('/[A-Za-z0-9_\-]/', $region[$i - 1]))) {
+                // 值形态与引擎一致：双引号值内可含单引号，单引号值内可含双引号
+                $value = null;
+                if (preg_match('/\Gname\s*=\s*"([^"]*)"/i', $region, $m, PREG_OFFSET_CAPTURE, $i) === 1) {
+                    $value = $m[1];
+                } elseif (preg_match('/\Gname\s*=\s*\'([^\']*)\'/i', $region, $m, PREG_OFFSET_CAPTURE, $i) === 1) {
+                    $value = $m[1];
+                }
+                if ($value !== null) {
+                    return array(
+                        'path' => $value[0],
+                        'start' => $from + $value[1],
+                        'end' => $from + $value[1] + strlen($value[0]),
+                    );
+                }
+            }
+        }
+        return null;
     }
 }

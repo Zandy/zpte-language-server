@@ -2,9 +2,15 @@
 /**
  * 引擎桥接（诊断后端）
  *
- * 通过 require 引擎仓库的 Template.php 复用静态方法
- * Zandy_Template::validateDetailed($content) 做模板结构诊断——
- * 该方法签收模板源码字符串（不是文件路径），直接传编辑器内存 contents。
+ * 通过 require 引擎仓库的 Template.php 复用静态方法 validateDetailed($content)
+ * 做模板结构诊断——该方法签收模板源码字符串（不是文件路径），直接传编辑器内存 contents。
+ *
+ * 诊断入口类名解析（引擎 v1.21.0 起真身为 Zpte，旧名 Zandy_Template 为兼容别名，
+ * 兼容区可整体移除）：
+ *   1. 优先 Zpte::validateDetailed()；
+ *   2. 回退旧名 Zandy_Template::validateDetailed()（v1.21.0 之前的引擎只有旧类名）；
+ *   3. 两者皆无 → 按加载失败处理。
+ * 加载日志记录实际入口类名，便于核对当前引擎走的是哪个入口。
  *
  * 引擎路径解析顺序：
  *   1. initializationOptions.zpte.enginePath（client 显式指定）；
@@ -25,6 +31,8 @@ class ZpteLsp_EngineBridge
     private $configuredPath;
     /** @var string|null 已解析并加载的引擎文件路径 */
     private $resolvedPath;
+    /** @var string|null 诊断入口类名（Zpte 优先，回退旧名 Zandy_Template） */
+    private $validatorClass;
     /** @var bool 是否已尝试加载（失败不再重试，避免每条消息刷日志） */
     private $loadAttempted = false;
     /** @var bool 加载失败（用于一次性日志） */
@@ -96,17 +104,32 @@ class ZpteLsp_EngineBridge
         }
         try {
             require_once $path;
-            if (!class_exists('Zandy_Template', false)) {
-                throw new RuntimeException('加载后未找到 Zandy_Template 类');
+            $this->validatorClass = $this->resolveValidatorClass();
+            if ($this->validatorClass === null) {
+                throw new RuntimeException('加载后未找到可用的诊断入口（Zpte::validateDetailed / Zandy_Template::validateDetailed）');
             }
             $this->resolvedPath = $path;
-            $this->log('引擎诊断后端已加载：' . $path);
+            $this->log('引擎诊断后端已加载：' . $path . '（诊断入口 ' . $this->validatorClass . '::validateDetailed）');
             return true;
         } catch (Exception $e) {
             $this->loadFailed = true;
             $this->log('引擎加载失败，结构诊断已停用：' . $e->getMessage());
             return false;
         }
+    }
+
+    /**
+     * 解析诊断入口类名：Zpte 优先（引擎 v1.21.0 起的真身），回退旧名 Zandy_Template
+     * @return string|null 两类名均不可用时返回 null
+     */
+    private function resolveValidatorClass()
+    {
+        foreach (array('Zpte', 'Zandy_Template') as $class) {
+            if (class_exists($class, false) && is_callable(array($class, 'validateDetailed'))) {
+                return $class;
+            }
+        }
+        return null;
     }
 
     /**
@@ -117,11 +140,11 @@ class ZpteLsp_EngineBridge
      */
     public function validate($content)
     {
-        if (!$this->ensureLoaded()) {
+        if (!$this->ensureLoaded() || $this->validatorClass === null) {
             return array();
         }
         try {
-            $items = Zandy_Template::validateDetailed((string)$content);
+            $items = call_user_func(array($this->validatorClass, 'validateDetailed'), (string)$content);
             return is_array($items) ? $items : array();
         } catch (Exception $e) {
             $this->log('诊断执行异常（按零诊断处理）：' . $e->getMessage());
@@ -194,5 +217,11 @@ class ZpteLsp_EngineBridge
     public function getResolvedPath()
     {
         return $this->resolvedPath;
+    }
+
+    /** @return string|null 实际使用的诊断入口类名（Zpte 或旧名 Zandy_Template；未加载成功为 null） */
+    public function getValidatorClass()
+    {
+        return $this->validatorClass;
     }
 }

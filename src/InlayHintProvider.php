@@ -2,9 +2,9 @@
 /**
  * textDocument/inlayHint（路径指令的解析结果提示）
  *
- * include / include_once / template / extends 的路径参数无扩展名时引擎自动补
- * .htm——补齐发生的标签行尾给出行内提示「→ 目标文件名」，所见路径与真实目标
- * 不一致时一眼可见。解析失败的路径不产提示。
+ * include / include_once / template / extends 首参数与 component / embed 的
+ * name="…" 属性路径无扩展名时引擎自动补 .htm——补齐发生的标签行尾给出行内提示
+ * 「→ 目标文件名」，所见路径与真实目标不一致时一眼可见。解析失败的路径不产提示。
  */
 
 class ZpteLsp_InlayHintProvider
@@ -46,10 +46,7 @@ class ZpteLsp_InlayHintProvider
                 continue;
             }
             $name = ltrim($tag['name'], '/');
-            if (!in_array($name, array('template', 'include', 'include_once', 'extends'), true)) {
-                continue;
-            }
-            $arg = ZpteLsp_DocumentLinkProvider::parsePathArg($text, $tag, $logicRightLen);
+            $arg = ZpteLsp_DocumentLinkProvider::templatePathArg($text, $tag, $name, $logicRightLen);
             if ($arg === null) {
                 continue;
             }

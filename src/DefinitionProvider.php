@@ -1,18 +1,23 @@
 <?php
 /**
- * textDocument/definition（include / include_once / template / extends 路径跳转）
+ * textDocument/definition（include / include_once / template / extends / component / embed 路径跳转）
  *
  * 光标位于上述指令标签内时，提取路径参数并解析为目标模板文件：
  *   解析规则：configuration 的 tplDir（initialize 时 client 经
  *   initializationOptions.zpte.tplDir 传入）+ 相对路径；路径无扩展名时
  *   自动补 .htm（先试原样、再试补 .htm）。
  *
+ * 路径形态两类：
+ *   - template / include / include_once / extends：标签内任意位置均可触发，取首参数；
+ *   - component / embed（同义指令）：组件模板路径在 name="…" 属性，光标落在属性值
+ *     （含引号）内才触发——提取与 documentLink / references 共用同一实现。
+ *
  * 返回 Location（file URI + 目标文件首 range）；解析失败返回 null。
  */
 
 class ZpteLsp_DefinitionProvider
 {
-    /** @var array 支持路径跳转的指令清单 */
+    /** @var array 支持路径跳转的指令清单（首参数即路径） */
     private $pathDirectives = array('template', 'include', 'include_once', 'extends');
 
     /** @var string 模板根目录（tplDir） */
@@ -75,18 +80,20 @@ class ZpteLsp_DefinitionProvider
             return null;
         }
         $name = $m[1];
-        if ($name === 'component') {
+        if (in_array($name, ZpteLsp_DocumentLinkProvider::COMPONENT_DIRECTIVES, true)) {
             // v0.4.2：组件模板在 name="..." 属性（component.php 插件约定）——
-            // 光标落在属性值（含引号）内才触发跳转
-            if (preg_match('/\bname\s*=\s*(["\'])([^"\']+)\1/', $body, $am, PREG_OFFSET_CAPTURE) !== 1) {
+            // 光标落在属性值（含引号）内才触发跳转；embed 为 component 同义指令。
+            // 引号感知顶层扫描：其他属性值里的 name=… 文本不算目标
+            $attr = ZpteLsp_DocumentLinkProvider::findNameAttr($body, 0, strlen($body));
+            if ($attr === null || $attr['path'] === '') {
                 return null;
             }
-            $valFrom = $bodyStartAbs + $am[2][1];
-            $valTo = $valFrom + strlen($am[2][0]);
+            $valFrom = $bodyStartAbs + $attr['start'];
+            $valTo = $bodyStartAbs + $attr['end'];
             if ($offset < $valFrom - 1 || $offset > $valTo + 1) {
                 return null;
             }
-            $compTarget = $this->resolvePath($am[2][0]);
+            $compTarget = $this->resolvePath($attr['path']);
             if ($compTarget === null) {
                 return null;
             }

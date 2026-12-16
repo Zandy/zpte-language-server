@@ -1,14 +1,16 @@
 <?php
 /**
- * textDocument/references（block / 宏 / include 路径引用查找）
+ * textDocument/references（block / 宏 / 模板路径引用查找）
  *
  * 光标目标 → 全 tplDir 引用（含声明处）：
  *   - block 名      → 模板继承链内所有 `<!--{block name="x"}-->`；
  *   - 宏名          → 全模板的 `<!--{macro name="x"}-->` 与 `<!--{call name="x"}-->`；
- *   - include 路径  → 指向同一目标文件的所有路径指令标签。
+ *   - 模板路径      → 指向同一目标文件的全部路径参数：include / include_once /
+ *                     template / extends 的首参数，以及 component / embed 的
+ *                     name="…" 属性值（同一文件的不同写法按解析结果归并）。
  *
  * 引用语义为「工程内全部出现位置」的保守近似：block 按继承链界定范围，
- * 宏 / include 按 tplDir 全量。literal 保护区内的命中不参与。
+ * 宏 / 路径按 tplDir 全量。literal 保护区内的命中不参与。
  */
 
 class ZpteLsp_ReferencesProvider
@@ -67,8 +69,8 @@ class ZpteLsp_ReferencesProvider
                 }
                 $name = ltrim($tag['name'], '/');
                 $hit = null;
-                if ($target['kind'] === 'path' && in_array($name, array('template', 'include', 'include_once', 'extends'), true)) {
-                    $arg = ZpteLsp_DocumentLinkProvider::parsePathArg($text, $tag, $logicRightLen);
+                if ($target['kind'] === 'path') {
+                    $arg = ZpteLsp_DocumentLinkProvider::templatePathArg($text, $tag, $name, $logicRightLen);
                     if ($arg !== null) {
                         $resolved = ($this->definition !== null) ? $this->definition->resolvePath($arg['path']) : null;
                         if ($resolved !== null && $resolved === $target['resolvedPath']) {
@@ -106,7 +108,7 @@ class ZpteLsp_ReferencesProvider
     }
 
     /**
-     * 光标目标：路径指令 / block / 宏（声明与调用共用判定）
+     * 光标目标：模板路径 / block / 宏（声明与调用共用判定）
      * @return array|null {kind, name?, resolvedPath?, start, end}
      */
     private function targetAt($doc, $position)
@@ -124,11 +126,9 @@ class ZpteLsp_ReferencesProvider
                 continue;
             }
             $name = ltrim($tag['name'], '/');
-            if (in_array($name, array('template', 'include', 'include_once', 'extends'), true)) {
-                $arg = ZpteLsp_DocumentLinkProvider::parsePathArg($text, $tag, $logicRightLen);
-                if ($arg === null) {
-                    return null;
-                }
+            // 模板路径：include / template / extends 首参数与 component / embed 的 name 属性
+            $arg = ZpteLsp_DocumentLinkProvider::templatePathArg($text, $tag, $name, $logicRightLen);
+            if ($arg !== null) {
                 $resolved = ($this->definition !== null) ? $this->definition->resolvePath($arg['path']) : null;
                 if ($resolved !== null) {
                     return array('kind' => 'path', 'resolvedPath' => $resolved, 'start' => $arg['start'], 'end' => $arg['end']);
